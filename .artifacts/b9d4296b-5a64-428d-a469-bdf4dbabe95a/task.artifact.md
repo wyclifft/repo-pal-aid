@@ -1,0 +1,2 @@
+- [ ] Update [DeviceZReportReceipt.tsx](file:///C:/Users/wycli/StudioProjects/repo-pal-aid/src/components/DeviceZReportReceipt.tsx) to display `SESSION ALL Z` (or `SEASON ALL Z`) when All Z is selected
+- [ ] Verify receipt preview and print formatting for All Z selection

@@ -1,0 +1,3 @@
+- [ ] Add "Weight not stable" message with absolute positioning in LiveWeightDisplay.tsx and CoffeeWeightDisplay.tsx
+- [ ] Fix zeroOpt return-to-zero handling in useScaleConnection.ts for classic and BLE scales (propagate $\le 0.2$ kg immediately)
+- [ ] Verify build and functionality
