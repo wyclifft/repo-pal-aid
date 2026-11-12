@@ -1238,8 +1238,12 @@ let cachedInternalPrinterStatus: { status: InternalPrinterStatus; timestamp: num
 export const getInternalPrinterStatus = async (): Promise<InternalPrinterStatus> => {
   if (!Capacitor.isNativePlatform()) return { available: false, reason: 'not-native' };
 
-  if (cachedInternalPrinterStatus && (Date.now() - cachedInternalPrinterStatus.timestamp) < 30000) {
-    return cachedInternalPrinterStatus.status;
+  if (cachedInternalPrinterStatus) {
+    const age = Date.now() - cachedInternalPrinterStatus.timestamp;
+    const maxAge = cachedInternalPrinterStatus.status.available ? 30000 : (cachedInternalPrinterStatus.status.reason === 'sdk-initializing' ? 500 : 2000);
+    if (age < maxAge) {
+      return cachedInternalPrinterStatus.status;
+    }
   }
 
   try {
@@ -1299,6 +1303,7 @@ export const getInternalPrinterStatus = async (): Promise<InternalPrinterStatus>
  * re-invokes getInternalPrinterStatus.
  */
 export const retryInternalPrinterProbe = async (): Promise<InternalPrinterStatus> => {
+  cachedInternalPrinterStatus = null;
   return getInternalPrinterStatus();
 };
 
@@ -1421,10 +1426,25 @@ export const connectClassicPrinter = async (
       await disconnectClassicPrinter();
     }
 
-    // Connect to device
-    const result = BluetoothClassic.connectPrinter
-      ? await BluetoothClassic.connectPrinter({ address: device.address })
-      : await BluetoothClassic.connect({ address: device.address, role: 'printer' });
+    const doConnect = async () => {
+      return BluetoothClassic.connectPrinter
+        ? await BluetoothClassic.connectPrinter({ address: device.address })
+        : await BluetoothClassic.connect({ address: device.address, role: 'printer' });
+    };
+
+    let result: { connected: boolean };
+    try {
+      result = await doConnect();
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      if (msg.toLowerCase().includes('socket closed') || msg.toLowerCase().includes('read return: -1')) {
+        console.warn('⚠️ [BT][printer] Socket closed on attempt ("bt socket closed, read return: -1"). Quick retry in 1500ms...');
+        await new Promise((r) => setTimeout(r, 1500));
+        result = await doConnect();
+      } else {
+        throw err;
+      }
+    }
     
     if (!result.connected) {
       return { success: false, error: 'Failed to connect to printer' };

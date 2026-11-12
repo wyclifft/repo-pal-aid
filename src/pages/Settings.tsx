@@ -25,13 +25,31 @@ import {
   isPrinterConnected,
   verifyScaleConnection,
   verifyPrinterConnection,
-  ScaleType 
+  getLastKnownScaleWeight,
+  getStoredClassicDevice,
+  getStoredClassicPrinter,
+  isInternalPosPrinter,
+  ScaleType
 } from "@/services/bluetooth";
 
 import { runBluetoothDiagnostics, logConnectionTips } from "@/utils/bluetoothDiagnostics";
 import { generateDeviceFingerprint } from "@/utils/deviceFingerprint";
 import { FarmerSyncDashboard } from "@/components/FarmerSyncDashboard";
 import { bt } from "@/services/btConnectionManager";
+
+const getScaleTypeDisplay = (currentScaleType: string, device: any) => {
+  if (currentScaleType && currentScaleType !== 'Unknown') return currentScaleType;
+  if (device?.scaleType && device.scaleType !== 'Unknown') return device.scaleType;
+  if (getStoredClassicDevice()) return 'Classic-SPP';
+  return 'BLE Scale';
+};
+
+const getPrinterTypeDisplay = (printerObj: any, name: string) => {
+  const targetName = name || printerObj?.deviceName || printerObj?.name || getStoredClassicPrinter()?.name || '';
+  if (isInternalPosPrinter(targetName)) return 'Internal POS';
+  if (getStoredClassicPrinter() || printerObj?.address) return 'Classic BT';
+  return 'BLE';
+};
 
 const Settings = () => {
   const navigate = useNavigate();
@@ -51,13 +69,13 @@ const Settings = () => {
   const [scaleType, setScaleType] = useState<ScaleType>("Unknown");
   const [isConnectingScale, setIsConnectingScale] = useState(false);
   const [lastWeight, setLastWeight] = useState<number | null>(null);
-  const [storedDevice, setStoredDevice] = useState<ReturnType<typeof getStoredDeviceInfo>>(null);
+  const [storedDevice, setStoredDevice] = useState<any>(null);
   
   // Initialize printer connected from actual bluetooth state
   const [printerConnected, setPrinterConnected] = useState(() => isPrinterConnected());
   const [printerName, setPrinterName] = useState<string>("");
   const [isConnectingPrinter, setIsConnectingPrinter] = useState(false);
-  const [storedPrinter, setStoredPrinter] = useState<ReturnType<typeof getStoredPrinterInfo>>(null);
+  const [storedPrinter, setStoredPrinter] = useState<any>(null);
   
   // Company refresh state
   const [companyName, setCompanyName] = useState<string>(() => {
@@ -81,12 +99,53 @@ const Settings = () => {
       setDeviceFingerprint(fp);
     });
     
-    const deviceInfo = getStoredDeviceInfo();
+    const deviceInfo = getStoredDeviceInfo() || getStoredClassicDevice();
     setStoredDevice(deviceInfo);
-    
-    const printerInfo = getStoredPrinterInfo();
+    if (deviceInfo?.scaleType && deviceInfo.scaleType !== 'Unknown') {
+      setScaleType(deviceInfo.scaleType);
+    } else {
+      const lastKnown = getLastKnownScaleWeight();
+      if (lastKnown?.scaleType && lastKnown.scaleType !== 'Unknown') {
+        setScaleType(lastKnown.scaleType);
+      } else {
+        const savedClassic = getStoredClassicDevice();
+        if (savedClassic) {
+          setScaleType('Classic-SPP');
+        } else if (scaleConnected) {
+          setScaleType('BLE Scale');
+        }
+      }
+    }
+
+    const printerInfo = getStoredPrinterInfo() || getStoredClassicPrinter();
     setStoredPrinter(printerInfo);
-  }, []);
+    const activePrinterName = printerInfo?.deviceName || printerInfo?.name || bt.getDeviceName('printer') || getStoredClassicPrinter()?.name || '';
+    if (activePrinterName) {
+      setPrinterName(activePrinterName);
+    }
+  }, [scaleConnected, printerConnected]);
+
+  useEffect(() => {
+    if (scaleConnected) {
+      const deviceInfo = getStoredDeviceInfo() || getStoredClassicDevice();
+      const lastKnown = getLastKnownScaleWeight();
+      const savedClassic = getStoredClassicDevice();
+      const resolved = deviceInfo?.scaleType !== 'Unknown' ? deviceInfo?.scaleType :
+                       lastKnown?.scaleType !== 'Unknown' ? lastKnown?.scaleType :
+                       savedClassic ? 'Classic-SPP' : 'BLE Scale';
+      if (resolved && scaleType === 'Unknown') {
+        setScaleType(resolved);
+      }
+    }
+  }, [scaleConnected, scaleType]);
+
+  useEffect(() => {
+    if (printerConnected && !printerName) {
+      const printerInfo = getStoredPrinterInfo() || getStoredClassicPrinter();
+      const name = printerInfo?.deviceName || printerInfo?.name || bt.getDeviceName('printer') || getStoredClassicPrinter()?.name || 'Bluetooth Printer';
+      setPrinterName(name);
+    }
+  }, [printerConnected, printerName]);
   
   // Listen for connection state changes
   useEffect(() => {
@@ -199,7 +258,7 @@ const Settings = () => {
   };
   
   const handleDisconnectScale = async () => {
-    await disconnectBluetoothScale(false);
+    await bt.disconnect('scale', false);
     setScaleConnected(false);
     setScaleType("Unknown");
     setLastWeight(null);
@@ -207,7 +266,7 @@ const Settings = () => {
   };
 
   const handleForgetDevice = async () => {
-    await disconnectBluetoothScale(true);
+    await bt.forget('scale');
     setScaleConnected(false);
     setScaleType("Unknown");
     setLastWeight(null);
@@ -249,14 +308,14 @@ const Settings = () => {
   };
 
   const handleDisconnectPrinter = async () => {
-    await disconnectBluetoothPrinter(false);
+    await bt.disconnect('printer', false);
     setPrinterConnected(false);
     setPrinterName("");
     toast.info("Printer disconnected");
   };
 
   const handleForgetPrinter = async () => {
-    await disconnectBluetoothPrinter(true);
+    await bt.forget('printer');
     setPrinterConnected(false);
     setPrinterName("");
     setStoredPrinter(null);
@@ -291,16 +350,15 @@ const Settings = () => {
                 <Bluetooth className="h-5 w-5 text-primary" />
                 <div>
                   <CardTitle>Bluetooth Scale</CardTitle>
-                  <CardDescription>Connect and test your weighing scale</CardDescription>
                 </div>
               </div>
               {scaleConnected ? (
-                <Badge variant="default" className="gap-1">
+                <Badge className="bg-green-600 text-white gap-1 hover:bg-green-700">
                   <CheckCircle2 className="h-3 w-3" />
                   Connected
                 </Badge>
               ) : (
-                <Badge variant="secondary" className="gap-1">
+                <Badge className="bg-red-600 text-white gap-1 hover:bg-red-700">
                   <XCircle className="h-3 w-3" />
                   Disconnected
                 </Badge>
@@ -315,22 +373,15 @@ const Settings = () => {
             )}
 
             {storedDevice && !scaleConnected && (
-              <div className="p-3 rounded-lg bg-primary/10 border border-primary/20">
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <div className="flex-1">
-                    <p className="text-sm font-medium">Last Connected Device</p>
-                    <p className="text-xs text-muted-foreground mt-1">{storedDevice.deviceName}</p>
-                    <p className="text-xs text-muted-foreground">Type: {storedDevice.scaleType}</p>
-                  </div>
-                  <Button
-                    onClick={handleQuickReconnect}
-                    disabled={isConnectingScale}
-                    size="sm"
-                    className="gap-1"
-                  >
-                    <Zap className="h-3 w-3" />
-                    {isConnectingScale ? "Connecting..." : "Quick Reconnect"}
-                  </Button>
+              <div className="p-3 rounded-lg bg-primary/10 border border-primary/20 space-y-1">
+                <p className="text-sm font-medium mb-1">Last Connected Scale</p>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">Scale Name:</span>
+                  <span className="font-medium text-foreground">{storedDevice.deviceName || storedDevice.name}</span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">Scale Type:</span>
+                  <span className="font-medium text-foreground">{getScaleTypeDisplay(scaleType, storedDevice)}</span>
                 </div>
               </div>
             )}
@@ -338,8 +389,16 @@ const Settings = () => {
             {scaleConnected && (
               <div className="space-y-2">
                 <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Scale Name:</span>
+                  <span className="font-medium">{storedDevice?.deviceName || storedDevice?.name || bt.getDeviceName('scale') || getStoredClassicDevice()?.name || 'Connected Scale'}</span>
+                </div>
+                <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Scale Type:</span>
-                  <span className="font-medium">{scaleType}</span>
+                  <span className="font-medium">{getScaleTypeDisplay(scaleType, storedDevice)}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Status:</span>
+                  <span className="font-medium text-green-600">Ready</span>
                 </div>
                 {lastWeight !== null && (
                   <div className="flex justify-between text-sm">
@@ -372,29 +431,14 @@ const Settings = () => {
                   </Button>
                 </div>
               ) : (
-                <>
-                  <Button
-                    onClick={handleDisconnectScale}
-                    variant="destructive"
-                    className="flex-1"
-                  >
-                    Disconnect
-                  </Button>
-                  <Button
-                    onClick={handleForgetDevice}
-                    variant="outline"
-                    disabled={isConnectingScale}
-                  >
-                    Forget Device
-                  </Button>
-                  <Button
-                    onClick={handleConnectScale}
-                    variant="outline"
-                    disabled={isConnectingScale}
-                  >
-                    {isConnectingScale ? "Testing..." : "Test"}
-                  </Button>
-                </>
+                <Button
+                  onClick={handleForgetDevice}
+                  variant="outline"
+                  disabled={isConnectingScale}
+                  className="w-full"
+                >
+                  Forget Device
+                </Button>
               )}
             </div>
           </CardContent>
@@ -408,16 +452,15 @@ const Settings = () => {
                 <Printer className="h-5 w-5 text-primary" />
                 <div>
                   <CardTitle>Printer</CardTitle>
-                  <CardDescription>Configure receipt printer</CardDescription>
                 </div>
               </div>
               {printerConnected ? (
-                <Badge variant="default" className="gap-1">
+                <Badge className="bg-green-600 text-white gap-1 hover:bg-green-700">
                   <CheckCircle2 className="h-3 w-3" />
                   Connected
                 </Badge>
               ) : (
-                <Badge variant="secondary" className="gap-1">
+                <Badge className="bg-red-600 text-white gap-1 hover:bg-red-700">
                   <XCircle className="h-3 w-3" />
                   Disconnected
                 </Badge>
@@ -432,21 +475,15 @@ const Settings = () => {
             )}
 
             {storedPrinter && !printerConnected && (
-              <div className="p-3 rounded-lg bg-primary/10 border border-primary/20">
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <div className="flex-1">
-                    <p className="text-sm font-medium">Last Connected Printer</p>
-                    <p className="text-xs text-muted-foreground mt-1">{storedPrinter.deviceName}</p>
-                  </div>
-                  <Button
-                    onClick={handleQuickReconnectPrinter}
-                    disabled={isConnectingPrinter}
-                    size="sm"
-                    className="gap-1"
-                  >
-                    <Zap className="h-3 w-3" />
-                    {isConnectingPrinter ? "Connecting..." : "Quick Reconnect"}
-                  </Button>
+              <div className="p-3 rounded-lg bg-primary/10 border border-primary/20 space-y-1">
+                <p className="text-sm font-medium mb-1">Last Connected Printer</p>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">Printer Name:</span>
+                  <span className="font-medium text-foreground">{storedPrinter.deviceName || storedPrinter.name}</span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">Printer Type:</span>
+                  <span className="font-medium text-foreground">{getPrinterTypeDisplay(storedPrinter, storedPrinter?.deviceName)}</span>
                 </div>
               </div>
             )}
@@ -455,7 +492,11 @@ const Settings = () => {
               <div className="space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Printer Name:</span>
-                  <span className="font-medium">{printerName}</span>
+                  <span className="font-medium">{printerName || storedPrinter?.deviceName || storedPrinter?.name || bt.getDeviceName('printer') || getStoredClassicPrinter()?.name || 'Bluetooth Printer'}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Printer Type:</span>
+                  <span className="font-medium">{getPrinterTypeDisplay(storedPrinter, printerName)}</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Status:</span>
@@ -484,16 +525,10 @@ const Settings = () => {
               ) : (
                 <>
                   <Button
-                    onClick={handleDisconnectPrinter}
-                    variant="destructive"
-                    className="flex-1"
-                  >
-                    Disconnect
-                  </Button>
-                  <Button
                     onClick={handleForgetPrinter}
                     variant="outline"
                     disabled={isConnectingPrinter}
+                    className="flex-1"
                   >
                     Forget Device
                   </Button>

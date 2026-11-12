@@ -170,10 +170,45 @@ const setBleState = (state: BLESessionState) => {
   bleSessionState = state;
 };
 
-// Check if a GATT error is status 201 (Device Not Ready)
+// Check if a GATT error is status 201/133 (Device Not Ready / GATT Error)
 const isGattNotReadyError = (error: any): boolean => {
   const msg = error?.message || String(error);
-  return msg.includes('status 201') || msg.includes('GATT_INTERNAL_ERROR') || msg.includes('Not ready');
+  return msg.includes('status 201') || msg.includes('status 133') || msg.includes('GATT_INTERNAL_ERROR') || msg.includes('Not ready') || msg.includes('Setting notification failed');
+};
+
+/**
+ * v2.12.108: Subscribe to notifications with exponential backoff retries (300ms, 600ms, 1200ms)
+ * to handle transient CCCD (0x2902) write failures and GATT status 133/201 on BLE reconnects.
+ */
+const startNotificationsWithRetry = async (
+  deviceId: string,
+  serviceUuid: string,
+  characteristicUuid: string,
+  callback: (value: DataView) => void,
+  maxAttempts = 3
+): Promise<void> => {
+  let lastError: any = null;
+  const backoffs = [300, 600, 1200];
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      if (attempt > 1) {
+        const delayMs = backoffs[attempt - 2] || 1000;
+        console.log(`📡 Retrying notification subscription on ${characteristicUuid} (attempt ${attempt}/${maxAttempts}) after ${delayMs}ms...`);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      await BleClient.startNotifications(deviceId, serviceUuid, characteristicUuid, callback);
+      console.log(`✅ Notifications enabled successfully on attempt ${attempt}`);
+      return;
+    } catch (err: any) {
+      lastError = err;
+      const errMsg = err?.message || String(err);
+      console.warn(`⚠️ Notification subscribe attempt ${attempt}/${maxAttempts} failed: ${errMsg}`);
+      try {
+        await BleClient.stopNotifications(deviceId, serviceUuid, characteristicUuid);
+      } catch {}
+    }
+  }
+  throw lastError;
 };
 
 interface BluetoothPrinter {
@@ -1118,6 +1153,17 @@ export const connectBluetoothScale = async (
           };
         }
 
+        // Always unconditionally force disconnect stale connection to purge native mConnectedDevices map
+        try {
+          const disconnectPromise = BleClient.disconnect(device.deviceId);
+          const timeoutPromise = new Promise(resolve => setTimeout(resolve, 1000));
+          await Promise.race([disconnectPromise, timeoutPromise]);
+          console.log(`🔌 Force disconnected stale connection for selected device ${device.deviceId}`);
+        } catch {
+          // Ignore
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+
         // 1. CONNECT
         await BleClient.connect(device.deviceId, (disconnectedDeviceId) => {
           if (disconnectedDeviceId === scale.deviceId) {
@@ -1227,12 +1273,12 @@ export const connectBluetoothScale = async (
         };
 
         try {
-          await BleClient.startNotifications(device.deviceId, serviceUuid, characteristicUuid, handleWeightData);
+          await startNotificationsWithRetry(device.deviceId, serviceUuid, characteristicUuid, handleWeightData);
           console.log('✅ Notifications enabled successfully');
         } catch (err) {
-          console.error('❌ Failed to enable notifications:', err);
+          console.error('❌ Failed to enable notifications after retries:', err);
           if (isGattNotReadyError(err)) {
-            console.log('🛑 Aborting: GATT stack not ready (status 201)');
+            console.log('🛑 Aborting: GATT stack not ready (status 201/133)');
           }
           await BleClient.disconnect(device.deviceId);
           setBleState('IDLE');
@@ -1409,18 +1455,14 @@ export const quickReconnect = async (
 
           console.log(`🔄 Quick reconnecting to scale: ${deviceId} (attempt ${attempt}/${retries})`);
 
-          // v2.10.54: Only disconnect if this id matches our current scale slot.
-          // Calling BleClient.disconnect on an unrelated id can reset the shared
-          // Android GATT client and kill the printer connection.
-          if (scale.deviceId === deviceId) {
-            try {
-              await BleClient.disconnect(deviceId);
-              console.log('🔌 Disconnected stale scale connection');
-            } catch {
-              // Ignore — device may not be connected
-            }
-          } else {
-            console.log(`ℹ️ Skipping stale-disconnect: ${deviceId} is not the active scale slot`);
+          // Always unconditionally force disconnect stale connection to purge native mConnectedDevices map
+          try {
+            const disconnectPromise = BleClient.disconnect(deviceId);
+            const timeoutPromise = new Promise(resolve => setTimeout(resolve, 1000));
+            await Promise.race([disconnectPromise, timeoutPromise]);
+            console.log(`🔌 Force disconnected stale scale connection for ${deviceId}`);
+          } catch {
+            // Ignore
           }
 
           await new Promise(resolve => setTimeout(resolve, 300 * attempt));
@@ -1517,15 +1559,12 @@ export const quickReconnect = async (
           setBleState('NOTIFYING');
           console.log(`📡 [STEP 3/4] Reconnect: trying notifications on ${characteristicUuid}...`);
           try {
-            await BleClient.startNotifications(deviceId, serviceUuid, characteristicUuid, handleReconnectWeight);
+            await startNotificationsWithRetry(deviceId, serviceUuid, characteristicUuid, handleReconnectWeight);
             console.log('✅ Reconnect notifications started');
           } catch (e) {
-            if (isGattNotReadyError(e)) {
-               console.error('🛑 Reconnect: GATT not ready (status 201)');
-               await BleClient.disconnect(deviceId);
-               setBleState('IDLE');
-               throw e;
-            }
+            console.error('🛑 Reconnect notification setup failed after retries:', e);
+            await BleClient.disconnect(deviceId);
+            setBleState('IDLE');
             throw e;
           }
 
@@ -1848,6 +1887,17 @@ export const connectBluetoothPrinter = async (): Promise<{
 
       console.log(`📱 Printer selected: ${device.name || 'Unknown'} (ID: ${device.deviceId})`);
       
+      // Always unconditionally force disconnect stale connection to purge native mConnectedDevices map
+      try {
+        const disconnectPromise = BleClient.disconnect(device.deviceId);
+        const timeoutPromise = new Promise(resolve => setTimeout(resolve, 1000));
+        await Promise.race([disconnectPromise, timeoutPromise]);
+        console.log(`🔌 Force disconnected stale printer connection for ${device.deviceId}`);
+      } catch {
+        // Ignore
+      }
+      await new Promise(resolve => setTimeout(resolve, 300));
+
       await BleClient.connect(device.deviceId, (disconnectedDeviceId) => {
         if (disconnectedDeviceId !== printer.deviceId) {
           console.log(`ℹ️ Ignoring disconnect for ${disconnectedDeviceId} — not our active printer (${printer.deviceId})`);
@@ -1920,16 +1970,14 @@ export const quickReconnectPrinter = async (deviceId: string, retries: number = 
         await BleClient.initialize();
         console.log(`🔄 Quick reconnecting to printer: ${deviceId} (attempt ${attempt}/${retries})`);
         
-        // v2.10.54: Only disconnect if this id matches our current printer slot
-        if (printer.deviceId === deviceId) {
-          try {
-            await BleClient.disconnect(deviceId);
-            console.log('🔌 Disconnected stale printer connection');
-          } catch {
-            // Ignore
-          }
-        } else {
-          console.log(`ℹ️ Skipping stale-disconnect: ${deviceId} is not the active printer slot`);
+        // Always unconditionally force disconnect stale connection to purge native mConnectedDevices map
+        try {
+          const disconnectPromise = BleClient.disconnect(deviceId);
+          const timeoutPromise = new Promise(resolve => setTimeout(resolve, 1000));
+          await Promise.race([disconnectPromise, timeoutPromise]);
+          console.log(`🔌 Force disconnected stale printer connection for ${deviceId}`);
+        } catch {
+          // Ignore
         }
         
         await new Promise(resolve => setTimeout(resolve, 300 * attempt));

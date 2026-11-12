@@ -50,7 +50,7 @@ public final class PosApi {
     private volatile Throwable initError;
     private volatile int lastPrintRc = 0;
     private volatile long lastInitAttemptTime = 0L;
-    private static final long INIT_RETRY_COOLDOWN_MS = 30000L; // 30s cooldown after failure
+    private static final long INIT_RETRY_COOLDOWN_MS = 2000L; // 2s cooldown after failure
 
     private PosApi() {
         this.helper = PosApiHelper.getInstance();
@@ -69,8 +69,19 @@ public final class PosApi {
         }
         lastInitAttemptTime = now;
         try {
+            // v2.12.108: Explicitly attempt library load inside appInit so exact dlopen / UnsatisfiedLinkError
+            // exceptions are captured and reported rather than swallowed by Sys static block.
+            try {
+                System.loadLibrary("PosApi");
+            } catch (Throwable loadErr) {
+                Log.e(TAG, "Explicit System.loadLibrary(\"PosApi\") failed: " + loadErr, loadErr);
+                appInitDone.set(false);
+                initError = loadErr;
+                return Result.err("HARDWARE_UNAVAILABLE", "PosApi library load failed: " + loadErr.getMessage(), loadErr);
+            }
+
             Sys.Lib_AppInit(ctx);
-            Log.i(TAG, "Sys.Lib_AppInit completed");
+            Log.i(TAG, "Sys.Lib_AppInit completed successfully");
             initError = null;
             return Result.ok(0);
         } catch (Throwable t) {
@@ -114,7 +125,7 @@ public final class PosApi {
         if (t == null) return null;
         String msg = t.getMessage();
         if (t instanceof UnsatisfiedLinkError) {
-            return "32-bit POS library (libPosApi.so) not loaded. Ensure APK is built with armeabi-v7a ABI filter. Details: " + (msg == null ? "" : msg);
+            return "POS native library load failed (UnsatisfiedLinkError): " + (msg == null ? t.toString() : msg);
         }
         return t.getClass().getSimpleName() + (msg == null ? "" : ": " + msg);
     }

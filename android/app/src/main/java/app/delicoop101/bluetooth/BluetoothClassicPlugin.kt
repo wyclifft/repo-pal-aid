@@ -623,6 +623,10 @@ class BluetoothClassicPlugin : Plugin() {
                         Log.w(TAG, "[BT] Bluetooth adapter turning off or off — disconnecting all roles")
                         disconnectRole("scale", notify = true)
                         disconnectRole("printer", notify = true)
+                        val event = JSObject()
+                        event.put("enabled", false)
+                        event.put("state", state)
+                        notifyListeners("adapterStateChanged", event)
                     } else if (state == BluetoothAdapter.STATE_ON) {
                         Log.i(TAG, "[BT] Bluetooth adapter turned ON — notifying listeners")
                         val event = JSObject()

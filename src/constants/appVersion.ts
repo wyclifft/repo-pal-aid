@@ -1,4 +1,13 @@
 // Shared app version constant — update here and in android/app/build.gradle
+// v2.12.108: DEVICE SETTINGS UI REFINEMENTS & UNIFIED TYPE DISPLAY.
+//   - Removed Disconnect and Test buttons from Bluetooth Scale card.
+//   - Removed Disconnect button from Printer card.
+//   - Removed subtitle descriptions from card headers.
+//   - Styled Connected status badges in Green and Disconnected status badges in Red.
+//   - Added explicit field labels (Scale Name:, Scale Type:, Printer Name:, Printer Type:, Status:).
+//   - Unified getScaleTypeDisplay and getPrinterTypeDisplay for 100% consistent connected vs disconnected labels.
+//   - Added Status: Ready (in green) to Bluetooth Scale card when connected.
+//
 // v2.12.104: SCALE NEGATIVE TO POSITIVE WEIGHT TRANSITION & DR SERIES CHECKSUM SANITIZATION FIX.
 //   - Fixed digital scale readings getting stuck at negative values (e.g., -0.2 kg) when positive weight was placed on the scale.
 //   - Sanitized non-printable control characters, 8-bit checksum bytes (>0x7F / e.g. 0xD3/0xE3), and replacement characters (\uFFFD) from raw scale text in `parseScaleWeightText` and `parseSerialWeightData`.
@@ -1412,19 +1421,18 @@
 //   - Added centralized normalization and backward compatibility helpers for robust handling of legacy transaction records.
 //
 //
-// v2.12.106: Z-REPORT PRINT CRASH FIX (ReferenceError: sellAiAmount is not defined).
-//   printZReport() in src/services/bluetooth.ts logged an undefined variable
-//   (sellAiAmount) before handing the receipt to any printer, so the whole
-//   print call threw and Z Reports never printed — on Classic Bluetooth, BLE,
-//   and CS10/POS internal printers alike. Replaced with the in-scope SELL/AI
-//   money totals (sellProduceAmount + aiAmount). No layout or data changes.
+// v2.12.108: PHASE 4 FIX — BLE SCALE & PRINTER AUTO-CONNECT RECOVERY.
+//   - BLE scale: Retries notification subscription with backoff (300ms/600ms/1200ms) on CCCD 0x2902 write failure and GATT 133/201 status.
+//   - BT Connection Manager: Preserves exponential backoff across disconnect events, adds 60s background retry cooldown & 30s health check recovery.
+//   - Classic printer: Fast-retry (1.5s) on "bt socket closed, read return: -1" error signature.
+//   - CS10 internal printer: Explicit PosApi native library loading and detailed error reporting.
 //
-export const APP_VERSION = '2.12.107';
-export const APP_VERSION_CODE = 258;
+export const APP_VERSION = '2.12.108';
+export const APP_VERSION_CODE = 259;
 
 
 // Short slug embedded in the built APK filename (see android/app/build.gradle).
-export const APP_FIX_TAG = 'transtype-normalization';
+export const APP_FIX_TAG = 'scale-printer-autoconnect';
 
 
 

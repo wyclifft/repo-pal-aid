@@ -1762,8 +1762,11 @@ const Index = () => {
       setFarmerName('');
       setSelectedFarmer(null);
       setSearchValue('');
-      setWeight(0);
-      setGrossWeight(0);
+      // If zeroOpt=1 and scale is locked, weight remains until cleared by scale returning to zero (<=0.2 kg)
+      if (!requireZeroScale || !captureLocked) {
+        setWeight(0);
+        setGrossWeight(0);
+      }
       setLastSavedWeight(0);
       setDeliveredBy('owner');
       
@@ -2292,8 +2295,8 @@ const Index = () => {
           setFarmerName('');
           setSelectedFarmer(null);
           setSearchValue('');
-          // If zeroOpt=1, weight remains until cleared by user or scale
-          if (!requireZeroScale) {
+          // If zeroOpt=1 and scale is locked, weight remains until cleared by scale returning to zero (<=0.2 kg)
+          if (!requireZeroScale || !captureLocked) {
             setWeight(0);
             setGrossWeight(0); // Reset coffee gross weight
           }

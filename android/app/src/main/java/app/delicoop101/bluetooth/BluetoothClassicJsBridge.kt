@@ -401,6 +401,9 @@ class BluetoothClassicJsBridge(
                         Log.w(TAG, "[BT][JS] Bluetooth adapter turning off or off — disconnecting all roles")
                         disconnectRole("scale", notify = true)
                         disconnectRole("printer", notify = true)
+                        emit("BluetoothClassic:adapterStateChanged", JSONObject()
+                            .put("enabled", false)
+                            .put("state", state))
                     } else if (state == BluetoothAdapter.STATE_ON) {
                         Log.i(TAG, "[BT][JS] Bluetooth adapter turned ON — notifying listeners")
                         emit("BluetoothClassic:adapterStateChanged", JSONObject()

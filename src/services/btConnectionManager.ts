@@ -41,6 +41,8 @@ import {
   clearStoredPrinter,
   disconnectBluetoothScale,
   disconnectBluetoothPrinter,
+  disconnectClassicScale,
+  disconnectClassicPrinter,
   isClassicScaleConnected,
   syncClassicScaleConnectionState,
   quickReconnectClassicScale,
@@ -272,10 +274,18 @@ function scheduleRetry(role: BtRole) {
   const s = state[role];
   if (s.forgotten) return;
 
-  // v2.12.100: Max 5 consecutive retry attempts when scale/printer is offline to prevent endlessly locking Bluetooth sockets
+  // v2.12.108: Capped backoff cooldown (60s) after 5 consecutive failures, then resets attempt count for a fresh cycle.
   if (s.attempt >= 5) {
-    btlog("warn", role, `max retry attempts (${s.attempt}) reached; pausing background auto-reconnect until manual user action`);
-    setStatus(role, "failed", { retryAt: null });
+    const cooldownDelay = 60000; // 60s steady cooldown between auto-retry cycles
+    s.retryAt = Date.now() + cooldownDelay;
+    setStatus(role, "failed", { retryAt: s.retryAt });
+    btlog("warn", role, `max retry attempts (${s.attempt}) reached; entering steady background retry cooldown (${cooldownDelay / 1000}s)`);
+    if (s.retryTimer) clearTimeout(s.retryTimer);
+    s.retryTimer = setTimeout(() => {
+      s.retryTimer = null;
+      s.attempt = 0; // reset attempts for fresh cycle
+      void ensureConnected(role);
+    }, cooldownDelay);
     return;
   }
 
@@ -290,11 +300,20 @@ function scheduleRetry(role: BtRole) {
   }, delay);
 }
 
-async function ensureConnected(role: BtRole): Promise<void> {
+async function ensureConnected(role: BtRole, isAuto: boolean = true): Promise<void> {
   const s = state[role];
   if (s.inFlight) return s.inFlight;
   if (s.forgotten) return;
   if (s.pausedForGesture) return; // wait for next user gesture / manual pair
+  if (isAuto && s.status === "disconnected") {
+    // User explicitly disconnected — do not auto-reconnect in background
+    return;
+  }
+
+  // v2.12.108: If entering a new explicit ensureConnected cycle from failed state, reset attempt counter
+  if (s.status === "failed" || s.attempt >= 5) {
+    s.attempt = 0;
+  }
 
   if (Capacitor.isNativePlatform()) {
     const btEnabled = await isBluetoothAdapterEnabled();
@@ -314,6 +333,8 @@ async function ensureConnected(role: BtRole): Promise<void> {
   const otherRole: BtRole = role === "scale" ? "printer" : "scale";
   const otherSaved = getSavedDevice(otherRole);
   if (
+    !s.forgotten &&
+    s.status !== "disconnected" &&
     saved &&
     otherSaved &&
     saved.deviceId &&
@@ -454,7 +475,17 @@ async function runHealthCheck() {
         }
       }
     }
-    if (s.status !== "connected") continue;
+    if (s.status !== "connected") {
+      // v2.12.108: Periodic health recovery for failed/disconnected devices when 30s+ elapsed since last attempt
+      const elapsedSinceLastAttempt = Date.now() - lastConnectAttemptAt[role];
+      if ((s.status === "failed" || s.status === "disconnected") && elapsedSinceLastAttempt > 30000 && !s.inFlight && !s.pausedForGesture && !s.forgotten) {
+        btlog("info", role, `health check: device ${s.status} for ${Math.round(elapsedSinceLastAttempt / 1000)}s → triggering background auto-reconnect`);
+        s.attempt = 0;
+        s.lastError = null;
+        void ensureConnected(role);
+      }
+      continue;
+    }
     try {
       const verifier = role === "scale" ? verifyScaleConnection : verifyPrinterConnection;
       const ok = await verifier();
@@ -539,7 +570,8 @@ export function installAutoReconnect() {
       }
 
       btlog("warn", role, "low-level disconnect event → reconnecting");
-      state[role].attempt = 0;
+      // v2.12.108: Do NOT reset state[role].attempt = 0 on disconnect events.
+      // Preserving backoff attempt count across disconnects prevents rapid reconnection churn.
       setStatus(role, "disconnected", {});
       scheduleRetry(role);
     }
@@ -548,7 +580,7 @@ export function installAutoReconnect() {
   window.addEventListener("scaleConnectionChange", handle("scale"));
   window.addEventListener("printerConnectionChange", handle("printer"));
 
-  // Handle Bluetooth Adapter being turned ON
+  // Handle Bluetooth Adapter state changes (ON or OFF)
   const handleAdapterStateChange = (enabled: boolean) => {
     if (enabled) {
       btlog("info", "scale", "Bluetooth adapter turned ON → triggering auto-reconnect for scale and printer");
@@ -561,19 +593,49 @@ export function installAutoReconnect() {
           clearTimeout(state[role].retryTimer!);
           state[role].retryTimer = null;
         }
+        setStatus(role, "idle", { deviceName: getSavedDevice(role)?.deviceName ?? null, lastError: null, retryAt: null });
       }
-      void ensureConnected("scale");
-      setTimeout(() => void ensureConnected("printer"), 600);
+      setTimeout(() => {
+        void ensureConnected("scale", false);
+        setTimeout(() => void ensureConnected("printer", false), 600);
+      }, 1500);
+    } else {
+      btlog("info", "scale", "Bluetooth adapter turned OFF → marking roles failed/disconnected and clearing low-level connections");
+      disconnectBluetoothScale(false).catch(() => {});
+      disconnectClassicScale().catch(() => {});
+      disconnectBluetoothPrinter(false).catch(() => {});
+      disconnectClassicPrinter().catch(() => {});
+
+      for (const role of ["scale", "printer"] as const) {
+        if (state[role].retryTimer) {
+          clearTimeout(state[role].retryTimer!);
+          state[role].retryTimer = null;
+        }
+        state[role].attempt = 0;
+        state[role].lastError = "Bluetooth disabled";
+        setStatus(role, "failed", { retryAt: null });
+      }
     }
   };
 
+  try {
+    const btClassic = Capacitor.isNativePlatform() ? (window as any).Capacitor?.Plugins?.BluetoothClassic : null;
+    if (btClassic && typeof btClassic.addListener === "function") {
+      btClassic.addListener("adapterStateChanged", (data: { enabled: boolean }) => {
+        handleAdapterStateChange(data?.enabled ?? true);
+      });
+    }
+  } catch (e) {
+    btlog("warn", "scale", "Failed to register Capacitor BluetoothClassic adapterStateChanged listener", e);
+  }
+
   window.addEventListener("BluetoothClassic:adapterStateChanged", (e: Event) => {
     const detail = (e as CustomEvent<{ enabled: boolean }>).detail;
-    if (detail?.enabled !== false) handleAdapterStateChange(true);
+    handleAdapterStateChange(detail?.enabled ?? true);
   });
   window.addEventListener("adapterStateChanged", (e: Event) => {
     const detail = (e as CustomEvent<{ enabled: boolean }>).detail;
-    if (detail?.enabled !== false) handleAdapterStateChange(true);
+    handleAdapterStateChange(detail?.enabled ?? true);
   });
 
   // Resume from background: try to (re)connect both roles with stagger.
@@ -645,6 +707,7 @@ async function forceReconnect(role: BtRole): Promise<{ success: boolean; error?:
     state[role].retryTimer = null;
   }
   state[role].inFlight = null;
+  setStatus(role, "idle", { deviceName: getSavedDevice(role)?.deviceName ?? null, lastError: null, retryAt: null });
 
   let saved = getSavedDevice(role);
 
@@ -666,7 +729,7 @@ async function forceReconnect(role: BtRole): Promise<{ success: boolean; error?:
   }
 
   try {
-    await ensureConnected(role);
+    await ensureConnected(role, false);
     const connected = isLowLevelConnected(role) || state[role].status === "connected";
     if (connected) {
       return { success: true };
@@ -679,11 +742,43 @@ async function forceReconnect(role: BtRole): Promise<{ success: boolean; error?:
   }
 }
 
+async function disconnect(role: BtRole, clearSaved: boolean = false): Promise<void> {
+  const s = state[role];
+  s.forgotten = clearSaved;
+  s.pausedForGesture = false;
+  if (s.retryTimer) {
+    clearTimeout(s.retryTimer);
+    s.retryTimer = null;
+  }
+  try {
+    if (role === "scale") {
+      if (clearSaved) {
+        clearStoredDevice();
+        clearStoredClassicDevice();
+      }
+      await disconnectBluetoothScale(clearSaved).catch(() => {});
+      await disconnectClassicScale().catch(() => {});
+    } else {
+      if (clearSaved) {
+        clearStoredPrinter();
+      }
+      await disconnectBluetoothPrinter(clearSaved).catch(() => {});
+      await disconnectClassicPrinter().catch(() => {});
+    }
+  } finally {
+    setStatus(role, "disconnected", { deviceName: null, lastError: null, retryAt: null, attempt: 0 });
+    setTimeout(() => {
+      s.forgotten = false;
+    }, 1000);
+  }
+}
+
 // ─── public api ────────────────────────────────────────────────────────────────
 
 export const bt = {
   ensureConnected,
   forceReconnect,
+  disconnect,
   getStatus(role: BtRole): BtStatus {
     return state[role].status;
   },
@@ -698,28 +793,7 @@ export const bt = {
     return () => listeners.delete(cb);
   },
   async forget(role: BtRole): Promise<void> {
-    state[role].forgotten = true;
-    state[role].pausedForGesture = false;
-    if (state[role].retryTimer) {
-      clearTimeout(state[role].retryTimer);
-      state[role].retryTimer = null;
-    }
-    try {
-      if (role === "scale") {
-        clearStoredDevice();
-        clearStoredClassicDevice();
-        await disconnectBluetoothScale(true).catch(() => {});
-      } else {
-        clearStoredPrinter();
-        await disconnectBluetoothPrinter(true).catch(() => {});
-      }
-    } finally {
-      setStatus(role, "idle", { deviceName: null, lastError: null, retryAt: null, attempt: 0 });
-      // Allow re-pairing later
-      setTimeout(() => {
-        state[role].forgotten = false;
-      }, 1000);
-    }
+    await disconnect(role, true);
   },
   installAutoReconnect,
 };
