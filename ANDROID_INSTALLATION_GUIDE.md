@@ -38,7 +38,7 @@ The project is already configured for Android 7.0+ (API level 24). Verify the co
 
 ```gradle
 minSdkVersion 24  // Android 7.0
-targetSdkVersion 33
+targetSdkVersion 35
 ```
 
 ## Step 6: Sync Capacitor

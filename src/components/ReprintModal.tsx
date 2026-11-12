@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import { format } from 'date-fns';
 import type { CowDetails } from '@/components/CowDetailsModal';
 import { TransactionReceipt, createMilkReceiptData, createStoreReceiptData, createAIReceiptData } from './TransactionReceipt';
+import { isSellProduce } from '@/utils/transtypeUtils';
 
 // Store/AI item interface for reprinting
 export interface ReprintItem {
@@ -683,7 +684,7 @@ export const ReprintModal = ({
                       {receipt.collections[0]?.delivered_by && (
                         <span>Delivered By: <span className="font-medium text-foreground">{resolveMemberName(receipt.collections[0].delivered_by, allFarmers)}</span></span>
                       )}
-                      {receipt.cumulativeWeight !== undefined && receipt.cumulativeWeight !== null && receipt.cumulativeWeight > 0 && (
+                      {receipt.cumulativeWeight !== undefined && receipt.cumulativeWeight !== null && receipt.cumulativeWeight > 0 && !isSellProduce(receipt.collections[0]?.transtype, receipt.collections[0]?.isMilkFormat) && (
                         <span>Cumulative: <span className="font-medium text-foreground">{receipt.cumulativeWeight} Kg</span></span>
                       )}
                     </div>
