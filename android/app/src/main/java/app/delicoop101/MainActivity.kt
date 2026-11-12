@@ -55,7 +55,7 @@ class MainActivity : BridgeActivity() {
         Log.d(TAG, "[INIT] Registering native OfflineStorage plugin")
         registerPlugin(OfflineStoragePlugin::class.java)
         Log.d(TAG, "[INIT] Registering native PosApi plugin")
-        registerPlugin(app.delicoop101.posapi.PosApiPlugin::class.java)
+        //registerPlugin(app.delicoop101.posapi.PosApiPlugin::class.java)
         // v2.11.21: BluetoothLe is auto-registered by Capacitor via
         // capacitor.plugins.json — a second manual registerPlugin() call
         // corrupts the bridge plugin map on WebView 51 and caused
