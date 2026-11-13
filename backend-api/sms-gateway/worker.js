@@ -11,6 +11,145 @@ require('dotenv').config();
 const INTERVAL_MS = parseInt(process.env.WORKER_INTERVAL_MS || '15000', 10);
 const BATCH_SIZE = parseInt(process.env.BATCH_SIZE || '10', 10);
 
+// In-memory cooldown tracker to prevent API flooding when balance is 0 or low credit (402) or WAF block occurs
+const lowCreditCooldowns = {};
+const lastCooldownLog = {};
+const lastCooldownCheck = {};
+const COOLDOWN_PROBE_INTERVAL_MS = 60000; // Probe API status at most once every 60s per society in cooldown
+
+function setSocietyCooldown(ccode, durationMs, reason, type = 'LOW_CREDIT') {
+  if (!ccode) return;
+  lowCreditCooldowns[ccode] = {
+    until: Date.now() + durationMs,
+    reason: reason || 'Low Credit / Zero Balance',
+    type: type,
+    startedAt: Date.now()
+  };
+}
+
+function clearSocietyCooldown(ccode) {
+  if (!ccode) return;
+  delete lowCreditCooldowns[ccode];
+  delete lastCooldownLog[ccode];
+  delete lastCooldownCheck[ccode];
+}
+
+function isSocietyInCooldown(ccode) {
+  if (!ccode) return false;
+  const entry = lowCreditCooldowns[ccode];
+  if (!entry) return false;
+  const until = typeof entry === 'number' ? entry : entry.until;
+  if (until && Date.now() < until) {
+    return true;
+  }
+  clearSocietyCooldown(ccode);
+  return false;
+}
+
+function checkAndLogCooldown(ccode) {
+  if (!ccode) return false;
+  const now = Date.now();
+  const entry = lowCreditCooldowns[ccode];
+  if (!entry) return false;
+
+  const until = typeof entry === 'number' ? entry : entry.until;
+  const reason = typeof entry === 'object' && entry.reason ? entry.reason : 'Low Credit / Zero Balance';
+
+  if (until && now < until) {
+    const remainingMins = Math.max(1, Math.ceil((until - now) / 60000));
+    if (!lastCooldownLog[ccode] || (now - lastCooldownLog[ccode] > 60000)) {
+      lastCooldownLog[ccode] = now;
+      console.log(`[SMS Worker] Pausing queue processing for society '${ccode}' (${remainingMins}m cooldown remaining due to ${reason}).`);
+    }
+    return true;
+  }
+  return false;
+}
+
+async function probeAndUpdateCooldown(connection, ccode) {
+  if (!ccode) return;
+  const entry = lowCreditCooldowns[ccode];
+  if (!entry) return;
+
+  const now = Date.now();
+  const until = typeof entry === 'number' ? entry : entry.until;
+
+  if (until && now >= until) {
+    console.log(`[SMS Worker] Cooldown for society '${ccode}' has expired naturally.`);
+    clearSocietyCooldown(ccode);
+    return;
+  }
+
+  // Throttle probe checks to at most once per minute
+  if (lastCooldownCheck[ccode] && (now - lastCooldownCheck[ccode] < COOLDOWN_PROBE_INTERVAL_MS)) {
+    return;
+  }
+
+  // Allow at least 15 seconds after initial cooldown trigger before first probe
+  if (entry.startedAt && (now - entry.startedAt < 15000)) {
+    return;
+  }
+
+  lastCooldownCheck[ccode] = now;
+
+  try {
+    const [configs] = await connection.execute(
+      `SELECT * FROM MsgConfig WHERE ccode = ? AND Active = 1 LIMIT 1`,
+      [ccode]
+    );
+
+    if (configs.length === 0) return;
+
+    const societyConfig = configs[0];
+    const senderId = societyConfig.sender_id;
+    const apiKey = societyConfig.ApiKey;
+    const clientId = societyConfig.ClientID;
+    const apiToken = societyConfig.token;
+
+    if (!senderId || !apiKey || !clientId) return;
+
+    console.log(`[SMS Worker] Probing status during cooldown for society '${ccode}' (Reason: ${entry.reason})...`);
+    const balRes = await reyanTechClient.getBalance({
+      sender_id: senderId,
+      ApiKey: apiKey,
+      ClientID: clientId,
+      token: apiToken
+    });
+
+    if (balRes.success) {
+      const liveBalance = reyanTechClient.extractNumericBalance(balRes.data);
+      const isWafType = entry.type === 'WAF' || (entry.reason && entry.reason.toLowerCase().includes('waf'));
+
+      if (isWafType) {
+        console.log(`[SMS Worker] WAF Firewall Block for society '${ccode}' has been lifted! Ending cooldown early (Live Balance: ${liveBalance} units).`);
+        await connection.execute(
+          `UPDATE MsgConfig SET MsgBalance = ? WHERE ccode = ?`,
+          [liveBalance, ccode]
+        );
+        clearSocietyCooldown(ccode);
+      } else if (liveBalance > 0) {
+        console.log(`[SMS Worker] Account for society '${ccode}' has been recharged (${liveBalance} units)! Ending cooldown early.`);
+        await connection.execute(
+          `UPDATE MsgConfig SET MsgBalance = ? WHERE ccode = ?`,
+          [liveBalance, ccode]
+        );
+        clearSocietyCooldown(ccode);
+      } else {
+        console.log(`[SMS Worker] Probed society '${ccode}': Account balance is still ${liveBalance} units. Cooldown remains active.`);
+      }
+    } else {
+      const isStillWaf = balRes.httpStatus === 403 || reyanTechClient.isWafBlockHtml(balRes.error || '');
+      if (isStillWaf) {
+        console.log(`[SMS Worker] Probed society '${ccode}': WAF Firewall block is still active (Security Check). Cooldown remains active.`);
+      } else {
+        console.warn(`[SMS Worker] Probe check for society '${ccode}' returned status ${balRes.httpStatus}:`, balRes.error);
+      }
+    }
+  } catch (err) {
+    console.warn(`[SMS Worker] Probe check error for society '${ccode}':`, err.message);
+  }
+}
+
 function formatEATDateTime(transdate, transtime) {
   try {
     const d = transdate ? new Date(transdate) : new Date();
@@ -74,6 +213,14 @@ async function processTransactionsQueue() {
   const connection = await pool.getConnection();
 
   try {
+    // Probe any societies currently in cooldown to check if WAF block was lifted or account recharged
+    const cooldownCcodes = Object.keys(lowCreditCooldowns);
+    for (const ccode of cooldownCcodes) {
+      if (isSocietyInCooldown(ccode)) {
+        await probeAndUpdateCooldown(connection, ccode);
+      }
+    }
+
     let pendingTransactions = [];
     try {
       const [rows] = await connection.execute(
@@ -98,11 +245,22 @@ async function processTransactionsQueue() {
       return;
     }
 
-    console.log(`[SMS Worker] Found ${pendingTransactions.length} pending transaction record(s) to process.`);
+    // Filter transactions whose society code is not currently in cooldown
+    const activeTransactions = pendingTransactions.filter(tx => !isSocietyInCooldown(tx.ccode));
+
+    if (activeTransactions.length === 0) {
+      for (const tx of pendingTransactions) {
+        if (tx.ccode) checkAndLogCooldown(tx.ccode);
+      }
+      connection.release();
+      return;
+    }
+
+    console.log(`[SMS Worker] Found ${activeTransactions.length} pending transaction record(s) to process.`);
 
     const processedIds = new Set();
 
-    for (const tx of pendingTransactions) {
+    for (const tx of activeTransactions) {
       if (processedIds.has(tx.ID)) {
         continue;
       }
@@ -219,6 +377,8 @@ async function processTransactionsQueue() {
         const apiToken = societyConfig.token;
         const sendPsms = societyConfig.sendPsms !== undefined ? parseInt(societyConfig.sendPsms, 10) : 1;
         const sendDsms = societyConfig.sendDsms !== undefined ? parseInt(societyConfig.sendDsms, 10) : 1;
+        let msgBalance = societyConfig.MsgBalance !== undefined && societyConfig.MsgBalance !== null ? parseFloat(societyConfig.MsgBalance) : null;
+        const now = Date.now();
 
         if (!senderId || !apiKey || !clientId) {
           console.warn(`[SMS Worker] Society code '${ccode}' lacks required ReyanTech credentials in MsgConfig.`);
@@ -227,6 +387,48 @@ async function processTransactionsQueue() {
             groupIDs
           );
           continue;
+        }
+
+        // Check low credit cooldown tracker
+        if (isSocietyInCooldown(ccode)) {
+          await connection.execute(
+            `UPDATE transactions SET sms_status = 0 WHERE ID IN (${groupIDs.map(() => '?').join(',')})`,
+            groupIDs
+          );
+          continue;
+        }
+
+        // If recorded balance is <= 0, dynamically check live balance from ReyanTech API first
+        if (msgBalance !== null && msgBalance <= 0) {
+          try {
+            console.log(`[SMS Worker] Society '${ccode}' has 0 recorded balance. Dynamically querying ReyanTech API for live balance...`);
+            const balRes = await reyanTechClient.getBalance({
+              sender_id: senderId,
+              ApiKey: apiKey,
+              ClientID: clientId,
+              token: apiToken
+            });
+
+            if (balRes.success) {
+              msgBalance = reyanTechClient.extractNumericBalance(balRes.data);
+              await connection.execute(
+                `UPDATE MsgConfig SET MsgBalance = ? WHERE ccode = ?`,
+                [msgBalance, ccode]
+              );
+            }
+          } catch (balErr) {
+            console.warn(`[SMS Worker] Dynamic balance check failed for '${ccode}':`, balErr.message);
+          }
+
+          if (msgBalance <= 0) {
+            setSocietyCooldown(ccode, 15 * 60 * 1000, 'Low Credit / Zero Balance (0.00 units)', 'LOW_CREDIT');
+            console.warn(`[SMS Worker] Society code '${ccode}' confirmed low balance (MsgBalance: ${msgBalance}). Pausing queue for 15 minutes.`);
+            await connection.execute(
+              `UPDATE transactions SET sms_status = 0 WHERE ID IN (${groupIDs.map(() => '?').join(',')})`,
+              groupIDs
+            );
+            continue;
+          }
         }
 
         // Check sendPsms (transtype 1) and sendDsms (transtypes 2, 5, 6) filters
@@ -467,6 +669,18 @@ async function processTransactionsQueue() {
           token: apiToken
         });
 
+        function isTransientError(httpStatus, dataOrError) {
+          const str = typeof dataOrError === 'string' ? dataOrError : JSON.stringify(dataOrError || '');
+          const lowCredit = /402|low\s*credit|insufficient|balance|credit\s*units/i.test(str);
+          const wafBlock = /Security Check|cPGuard|Verify you are human|Firewall Block|WAF_FIREWALL_BLOCK/i.test(str);
+          return httpStatus >= 500 || httpStatus === 429 || httpStatus === 402 || httpStatus === 403 || lowCredit || wafBlock;
+        }
+
+        function isLowCreditError(dataOrError) {
+          const str = typeof dataOrError === 'string' ? dataOrError : JSON.stringify(dataOrError || '');
+          return /402|low\s*credit|insufficient|balance|credit\s*units/i.test(str);
+        }
+
         if (result.success) {
           const httpStatus = result.httpStatus;
           const respData = result.data;
@@ -475,7 +689,21 @@ async function processTransactionsQueue() {
           const finalMsgCount = reyanTechClient.extractSmsCount(respData, calcMsgCount);
           const finalMsgCost = reyanTechClient.extractSmsCost(respData); // Returns null if API does not provide cost
 
-          if (httpStatus === 201 || httpStatus === 200) {
+          const respStr = JSON.stringify(respData || '');
+          const lowCredit = isLowCreditError(respStr);
+          const isTransient = isTransientError(httpStatus, respStr);
+          const targetStatus = isTransient ? 0 : 3;
+          const msgSentStatus = isTransient ? 0 : 3;
+
+          if (lowCredit || httpStatus === 402) {
+            setSocietyCooldown(ccode, 15 * 60 * 1000, 'Low Credit / Zero Balance (402)', 'LOW_CREDIT');
+            await connection.execute(
+              `UPDATE MsgConfig SET MsgBalance = 0 WHERE ccode = ?`,
+              [ccode]
+            );
+          }
+
+          if (httpStatus === 201 || httpStatus === 200 && !lowCredit) {
             console.log(`[SMS Worker] Group Ref ${refNumber} (${groupIDs.length} items) SMS sent successfully (Ref: ${uniqueRef}, Count: ${finalMsgCount}, Cost: ${finalMsgCost})`);
 
             await connection.execute(
@@ -488,14 +716,11 @@ async function processTransactionsQueue() {
               groupIDs
             );
           } else {
-            const isTransient = httpStatus >= 500 || httpStatus === 429;
-            const targetStatus = isTransient ? 0 : 3;
-
-            console.warn(`[SMS Worker] ReyanTech returned HTTP ${httpStatus} for Group Ref ${refNumber}. ${isTransient ? 'Transient error - re-queuing for retry (sms_status = 0)' : 'Permanent error - marking sms_status = 3'}`);
+            console.warn(`[SMS Worker] ReyanTech returned HTTP ${httpStatus} for Group Ref ${refNumber}. ${isTransient ? 'Transient error/Low credit - re-queuing for retry (sms_status = 0)' : 'Permanent error - marking sms_status = 3'}`);
 
             await connection.execute(
-              `UPDATE MsgOut SET MsgSent = 3, ApiResposne = ?, SmsId = ? WHERE RowID = ?`,
-              [`HTTP ${httpStatus}: ${JSON.stringify(respData)}`, smsId, msgOutId]
+              `UPDATE MsgOut SET MsgSent = ?, ApiResposne = ?, SmsId = ? WHERE RowID = ?`,
+              [msgSentStatus, JSON.stringify(respData), smsId, msgOutId]
             );
 
             await connection.execute(
@@ -505,13 +730,28 @@ async function processTransactionsQueue() {
           }
         } else {
           const httpStatus = result.httpStatus || 500;
-          const isTransient = httpStatus >= 500 || httpStatus === 429;
+          const errStr = JSON.stringify(result.error || '');
+          const lowCredit = isLowCreditError(errStr);
+          const isWaf = httpStatus === 403 || /Security Check|cPGuard|Verify you are human|Firewall Block|WAF_FIREWALL_BLOCK/i.test(errStr);
+          const isTransient = isTransientError(httpStatus, errStr);
           const targetStatus = isTransient ? 0 : 3;
+          const msgSentStatus = isTransient ? 0 : 3;
+
+          if (lowCredit || httpStatus === 402) {
+            setSocietyCooldown(ccode, 15 * 60 * 1000, 'Low Credit / Zero Balance (402)', 'LOW_CREDIT');
+            await connection.execute(
+              `UPDATE MsgConfig SET MsgBalance = 0 WHERE ccode = ?`,
+              [ccode]
+            );
+          } else if (isWaf) {
+            setSocietyCooldown(ccode, 10 * 60 * 1000, 'WAF Firewall Block (cPGuard Captcha)', 'WAF');
+            console.warn(`[SMS Worker] cPGuard WAF Firewall block detected for ccode '${ccode}'. Pausing queue for 10 minutes to allow firewall block to expire.`);
+          }
 
           console.error(`[SMS Worker] Failed Group Ref ${refNumber} HTTP ${httpStatus}:`, result.error);
           await connection.execute(
-            `UPDATE MsgOut SET MsgSent = 3, ApiResposne = ?, SmsId = ? WHERE RowID = ?`,
-            [`HTTP ${httpStatus}: ${JSON.stringify(result.error)}`, null, msgOutId]
+            `UPDATE MsgOut SET MsgSent = ?, ApiResposne = ?, SmsId = ? WHERE RowID = ?`,
+            [msgSentStatus, `HTTP ${httpStatus}: ${errStr}`, null, msgOutId]
           );
 
           await connection.execute(

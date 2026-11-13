@@ -117,6 +117,32 @@ class ReyanTechClient {
     return 0;
   }
 
+  extractSmsCost(responseData) {
+    if (responseData && typeof responseData === 'object') {
+      const costVal = responseData.cost ?? responseData.sms_cost ?? responseData.charge ?? responseData.credits_deducted ?? responseData.total_cost ?? responseData.amount ?? responseData.price ?? (responseData.data ? (responseData.data.cost ?? responseData.data.sms_cost ?? responseData.data.charge ?? responseData.data.total_cost ?? responseData.data.amount ?? responseData.data.price) : null);
+      if (costVal !== null && costVal !== undefined) {
+        const parsed = parseFloat(costVal);
+        if (!isNaN(parsed) && parsed >= 0) {
+          return parseFloat(parsed.toFixed(2));
+        }
+      }
+    }
+    return null;
+  }
+
+  extractSmsCount(responseData, fallbackMsgCount = 1) {
+    if (responseData && typeof responseData === 'object') {
+      const countVal = responseData.sms_count ?? responseData.pages ?? responseData.count ?? responseData.parts ?? responseData.segments ?? (responseData.data ? (responseData.data.sms_count ?? responseData.data.pages ?? responseData.data.count ?? responseData.data.parts ?? responseData.data.segments) : null);
+      if (countVal !== null && countVal !== undefined) {
+        const parsed = parseInt(countVal, 10);
+        if (!isNaN(parsed) && parsed > 0) {
+          return parsed;
+        }
+      }
+    }
+    return fallbackMsgCount;
+  }
+
   async sendSms({ sender_id, reference, mobile, message, ApiKey, ClientID, token }) {
     const payload = {
       sender_id: sender_id || this.defaultSenderId,
@@ -127,12 +153,12 @@ class ReyanTechClient {
       ClientID: ClientID || this.defaultClientId
     };
 
-    const headers = { 'Content-Type': 'application/json' };
+    const headers = {};
     const authToken = token || this.defaultToken;
     if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
 
     try {
-      const response = await axios.post(this.apiUrl, payload, { headers, timeout: 15000 });
+      const response = await axios.get(this.apiUrl, { params: payload, headers, timeout: 15000 });
       return { success: true, httpStatus: response.status, data: response.data };
     } catch (error) {
       const httpStatus = error.response ? error.response.status : 500;
@@ -147,12 +173,12 @@ class ReyanTechClient {
       ClientID: ClientID || this.defaultClientId
     };
 
-    const headers = { 'Content-Type': 'application/json' };
+    const headers = {};
     const authToken = token || this.defaultToken;
     if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
 
     try {
-      const response = await axios.post(this.balanceUrl, payload, { headers, timeout: 10000 });
+      const response = await axios.get(this.balanceUrl, { params: payload, headers, timeout: 10000 });
       return { success: true, httpStatus: response.status, data: response.data };
     } catch (error) {
       const httpStatus = error.response ? error.response.status : 500;

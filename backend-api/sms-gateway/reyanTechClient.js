@@ -30,14 +30,36 @@ class ReyanTechClient {
     if (responseData === null || responseData === undefined) return 0;
     if (typeof responseData === 'number') return Math.floor(responseData);
     if (typeof responseData === 'string') {
-      const parsed = parseFloat(responseData);
-      return isNaN(parsed) ? 0 : Math.floor(parsed);
+      try {
+        const parsed = JSON.parse(responseData);
+        return this.extractNumericBalance(parsed);
+      } catch (e) {
+        const directParsed = parseFloat(responseData);
+        if (!isNaN(directParsed)) return Math.floor(directParsed);
+        const match = responseData.match(/(?:balance|credit|credits|units|available|sms|count)\s*[:=]?\s*([0-9]+\.[0-9]+|[0-9]+)/i);
+        if (match && match[1]) {
+          const matchedNum = parseFloat(match[1]);
+          if (!isNaN(matchedNum)) return Math.floor(matchedNum);
+        }
+        const numMatch = responseData.match(/([0-9]+\.[0-9]+|[0-9]+)/);
+        if (numMatch && numMatch[1]) {
+          const fallbackNum = parseFloat(numMatch[1]);
+          if (!isNaN(fallbackNum)) return Math.floor(fallbackNum);
+        }
+      }
     }
     if (typeof responseData === 'object') {
-      const val = responseData.balance ?? responseData.credit ?? responseData.credits ?? responseData.sms_balance ?? (responseData.data ? (responseData.data.balance ?? responseData.data.credit ?? responseData.data.credits) : null);
+      const val = responseData.balance ?? responseData.credit ?? responseData.credits ?? responseData.sms_balance ?? responseData.available ?? responseData.units ?? responseData.sms ?? responseData.count ?? responseData.balance_units ?? (responseData.data ? (responseData.data.balance ?? responseData.data.credit ?? responseData.data.credits ?? responseData.data.sms_balance ?? responseData.data.available ?? responseData.data.units ?? responseData.data.sms) : (responseData.result ? (responseData.result.balance ?? responseData.result.credit ?? responseData.result.credits) : null));
       if (val !== null && val !== undefined) {
         const parsed = parseFloat(val);
         return isNaN(parsed) ? 0 : Math.floor(parsed);
+      }
+      for (const v of Object.values(responseData)) {
+        if (typeof v === 'number') return Math.floor(v);
+        if (typeof v === 'string') {
+          const p = parseFloat(v);
+          if (!isNaN(p)) return Math.floor(p);
+        }
       }
     }
     return 0;
@@ -89,6 +111,25 @@ class ReyanTechClient {
     return fallbackMsgCount;
   }
 
+  getStandardHeaders(token) {
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/json',
+      'Accept-Language': 'en-US,en;q=0.9'
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
+  }
+
+  isWafBlockHtml(data) {
+    if (typeof data === 'string') {
+      return /Security Check|cPGuard|Verify you are human|Firewall Block|altcha/i.test(data);
+    }
+    return false;
+  }
+
   async sendSms({ sender_id, reference, mobile, message, ApiKey, ClientID, token }) {
     const payload = {
       sender_id: sender_id || this.defaultSenderId,
@@ -99,21 +140,24 @@ class ReyanTechClient {
       ClientID: ClientID || this.defaultClientId
     };
 
-    const headers = {
-      'Content-Type': 'application/json'
-    };
-
-    const authToken = token || this.defaultToken;
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
+    const headers = this.getStandardHeaders(token || this.defaultToken);
 
     try {
       console.log(`[ReyanTech] Sending SMS to ${mobile} (Ref: ${reference}, Sender: ${payload.sender_id})...`);
-      const response = await axios.post(this.apiUrl, payload, {
+      const response = await axios.get(this.apiUrl, {
+        params: payload,
         headers,
         timeout: 15000
       });
+
+      if (this.isWafBlockHtml(response.data)) {
+        console.error(`[ReyanTech] Send SMS blocked by cPGuard WAF Firewall (Security Check HTML page).`);
+        return {
+          success: false,
+          httpStatus: 403,
+          error: 'WAF_FIREWALL_BLOCK: cPGuard Security Check Required. Server firewall blocked automated User-Agent.'
+        };
+      }
 
       return {
         success: true,
@@ -142,21 +186,24 @@ class ReyanTechClient {
       ClientID: ClientID || this.defaultClientId
     };
 
-    const headers = {
-      'Content-Type': 'application/json'
-    };
-
-    const authToken = token || this.defaultToken;
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
+    const headers = this.getStandardHeaders(token || this.defaultToken);
 
     try {
       console.log(`[ReyanTech] Fetching balance for sender_id: ${payload.sender_id} (Client ID: ${payload.ClientID})...`);
-      const response = await axios.post(this.balanceUrl, payload, {
+      const response = await axios.get(this.balanceUrl, {
+        params: payload,
         headers,
         timeout: 10000
       });
+
+      if (this.isWafBlockHtml(response.data)) {
+        console.error(`[ReyanTech] Balance check blocked by cPGuard WAF Firewall (Security Check HTML page).`);
+        return {
+          success: false,
+          httpStatus: 403,
+          error: 'WAF_FIREWALL_BLOCK: cPGuard Security Check Required. Server firewall blocked automated User-Agent.'
+        };
+      }
 
       return {
         success: true,

@@ -26,12 +26,12 @@ app.all('/api/sms/balance', async (req, res) => {
     const params = req.method === 'POST' ? req.body : req.query;
     const ccode = params.ccode ? String(params.ccode).trim() : null;
 
-    let senderId = params.sender_id || process.env.REYANTECH_DEFAULT_SENDER_ID || 'CHURE DAIRY';
-    let apiKey = params.ApiKey || process.env.REYANTECH_API_KEY || '';
-    let clientId = params.ClientID || process.env.REYANTECH_CLIENT_ID || '';
-    let token = params.token || process.env.REYANTECH_API_TOKEN || '';
-
     if (ccode) {
+      let senderId = params.sender_id || process.env.REYANTECH_DEFAULT_SENDER_ID || 'CHURE DAIRY';
+      let apiKey = params.ApiKey || process.env.REYANTECH_API_KEY || '';
+      let clientId = params.ClientID || process.env.REYANTECH_CLIENT_ID || '';
+      let token = params.token || process.env.REYANTECH_API_TOKEN || '';
+
       const [configs] = await pool.execute(
         `SELECT * FROM MsgConfig WHERE ccode = ? LIMIT 1`,
         [ccode]
@@ -43,33 +43,65 @@ app.all('/api/sms/balance', async (req, res) => {
         if (cfg.ClientID) clientId = cfg.ClientID;
         if (cfg.token) token = cfg.token;
       }
-    }
 
-    const result = await reyanTechClient.getBalance({
-      sender_id: senderId,
-      ApiKey: apiKey,
-      ClientID: clientId,
-      token: token
-    });
+      const result = await reyanTechClient.getBalance({
+        sender_id: senderId,
+        ApiKey: apiKey,
+        ClientID: clientId,
+        token: token
+      });
 
-    if (result.success) {
-      const liveBalance = reyanTechClient.extractNumericBalance(result.data);
-      if (ccode) {
+      if (result.success) {
+        const liveBalance = reyanTechClient.extractNumericBalance(result.data);
         await pool.execute(
           `UPDATE MsgConfig SET MsgBalance = ? WHERE ccode = ?`,
           [liveBalance, ccode]
         );
+        return res.json({
+          success: true,
+          ccode: ccode,
+          balance: liveBalance,
+          balance_data: result.data
+        });
+      } else {
+        return res.status(result.httpStatus || 500).json({
+          success: false,
+          error: typeof result.error === 'string' ? result.error : JSON.stringify(result.error)
+        });
       }
-      res.json({
-        success: true,
-        ccode: ccode || null,
-        balance: liveBalance,
-        balance_data: result.data
-      });
     } else {
-      res.status(result.httpStatus || 500).json({
-        success: false,
-        error: typeof result.error === 'string' ? result.error : JSON.stringify(result.error)
+      // Sync balance for all societies in MsgConfig
+      const [allConfigs] = await pool.execute(`SELECT * FROM MsgConfig`);
+      const results = [];
+
+      for (const cfg of allConfigs) {
+        try {
+          const resBal = await reyanTechClient.getBalance({
+            sender_id: cfg.sender_id || process.env.REYANTECH_DEFAULT_SENDER_ID,
+            ApiKey: cfg.ApiKey || process.env.REYANTECH_API_KEY,
+            ClientID: cfg.ClientID || process.env.REYANTECH_CLIENT_ID,
+            token: cfg.token || process.env.REYANTECH_API_TOKEN
+          });
+
+          if (resBal.success) {
+            const liveBalance = reyanTechClient.extractNumericBalance(resBal.data);
+            await pool.execute(
+              `UPDATE MsgConfig SET MsgBalance = ? WHERE ccode = ?`,
+              [liveBalance, cfg.ccode]
+            );
+            results.push({ ccode: cfg.ccode, success: true, balance: liveBalance });
+          } else {
+            results.push({ ccode: cfg.ccode, success: false, error: resBal.error });
+          }
+        } catch (err) {
+          results.push({ ccode: cfg.ccode, success: false, error: err.message });
+        }
+      }
+
+      return res.json({
+        success: true,
+        message: 'Synced balance for all societies in MsgConfig',
+        results
       });
     }
   } catch (error) {

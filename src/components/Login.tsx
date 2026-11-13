@@ -262,12 +262,15 @@ export const Login = memo(({ onLogin }: LoginProps) => {
         ]);
 
         if (!authResponse.success || !authResponse.data) {
-          // If it's a network issue or timeout, aggressively fallback to offline mode
-          if (authResponse.error?.includes('timed out') ||
-              authResponse.error?.toLowerCase().includes('network') ||
-              authResponse.error?.toLowerCase().includes('fetch')) {
-            console.warn('[LOGIN] Network error/timeout during online login. Falling back to offline mode.');
-            toast.warning('Slow network detected. Falling back to offline mode for fast operation.');
+          const errorMsg = (authResponse.error || '').toLowerCase();
+          const isInvalidCredentials = errorMsg.includes('invalid credentials') ||
+                                     errorMsg.includes('invalid password') ||
+                                     errorMsg.includes('incorrect password') ||
+                                     errorMsg.includes('wrong password');
+
+          if (!isInvalidCredentials) {
+            console.warn('[LOGIN] Server/Network error during online login. Falling back to offline mode:', authResponse.error);
+            toast.error(`Server error: ${authResponse.error || 'Server unreachable'}. Falling back to offline mode.`);
             await performOfflineLogin();
             return;
           }
@@ -478,10 +481,16 @@ export const Login = memo(({ onLogin }: LoginProps) => {
   console.error(err);
   console.error("=================================");
 
-  // Detect network error and fallback to offline mode
-  if (err?.message?.includes('fetch') || err?.message?.toLowerCase().includes('network') || err?.name === 'TypeError') {
-    console.warn('[LOGIN] Network error exception during online login. Falling back to offline mode.');
-    toast.warning('Network error detected. Falling back to offline mode.');
+  // Detect network error, server error, or exception during online login and fallback to offline mode
+  const errMessage = (err?.message || '').toLowerCase();
+  const isInvalidCredentialsErr = errMessage.includes('invalid credentials') ||
+                                  errMessage.includes('invalid password') ||
+                                  errMessage.includes('incorrect password') ||
+                                  errMessage.includes('wrong password');
+
+  if (!isInvalidCredentialsErr) {
+    console.warn('[LOGIN] Server/Network error exception during online login. Falling back to offline mode:', err);
+    toast.error(`Server error: ${err?.message || 'Server error'}. Falling back to offline mode.`);
     await performOfflineLogin();
     return;
   }
