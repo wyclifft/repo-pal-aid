@@ -54,8 +54,14 @@ class MainActivity : BridgeActivity() {
         registerPlugin(BluetoothClassicPlugin::class.java)
         Log.d(TAG, "[INIT] Registering native OfflineStorage plugin")
         registerPlugin(OfflineStoragePlugin::class.java)
-        Log.d(TAG, "[INIT] Registering native PosApi plugin")
-        //registerPlugin(app.delicoop101.posapi.PosApiPlugin::class.java)
+
+        // v2.12.109: Register PosApi plugin specifically for the 'pos' flavor (CS10 / POS terminals).
+        // On the 'phone' flavor, PosApi native libraries are excluded to keep APK size small
+        // and prevent native library load errors on non-POS devices.
+        if (BuildConfig.FLAVOR.equals("pos", ignoreCase = true)) {
+            Log.d(TAG, "[INIT] Registering native PosApi plugin for pos flavor")
+            registerPlugin(app.delicoop101.posapi.PosApiPlugin::class.java)
+        }
         // v2.11.21: BluetoothLe is auto-registered by Capacitor via
         // capacitor.plugins.json — a second manual registerPlugin() call
         // corrupts the bridge plugin map on WebView 51 and caused

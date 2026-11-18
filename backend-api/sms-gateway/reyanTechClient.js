@@ -66,6 +66,55 @@ class ReyanTechClient {
   }
 
   /**
+   * Formats exact error code and relevant error message from API response.
+   * Extracts specific error message strings and truncates HTML or lengthy responses.
+   */
+  formatApiError(httpStatus, errorData) {
+    const codeStr = httpStatus ? `HTTP ${httpStatus}` : 'API Error';
+    if (!errorData) {
+      return `${codeStr} - Unknown Error`;
+    }
+
+    let messageStr = '';
+
+    if (typeof errorData === 'object') {
+      messageStr = errorData.error || errorData.message || errorData.msg || errorData.reason || errorData.description || JSON.stringify(errorData);
+    } else if (typeof errorData === 'string') {
+      messageStr = errorData;
+    } else {
+      messageStr = String(errorData);
+    }
+
+    if (typeof messageStr === 'string' && messageStr.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(messageStr);
+        messageStr = parsed.error || parsed.message || parsed.msg || parsed.reason || parsed.description || messageStr;
+      } catch (e) {
+        // Leave as is if JSON parsing fails
+      }
+    }
+
+    if (typeof messageStr === 'string' && (messageStr.includes('<html') || messageStr.includes('<head') || messageStr.includes('<body') || messageStr.includes('<!DOCTYPE'))) {
+      if (this.isWafBlockHtml(messageStr)) {
+        messageStr = 'WAF Firewall Block (cPGuard Captcha Security Check)';
+      } else {
+        const titleMatch = messageStr.match(/<title[^>]*>(.*?)<\/title>/i) || messageStr.match(/<h1[^>]*>(.*?)<\/h1>/i);
+        if (titleMatch && titleMatch[1]) {
+          messageStr = titleMatch[1].replace(/<[^>]+>/g, '').trim();
+        } else {
+          messageStr = messageStr.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        }
+      }
+    }
+
+    if (typeof messageStr === 'string' && messageStr.length > 120) {
+      messageStr = messageStr.substring(0, 117) + '...';
+    }
+
+    return `${codeStr} - ${messageStr}`;
+  }
+
+  /**
    * Calculates SMS segment count based on text length and encoding (GSM-7 vs Unicode)
    */
   calculateSmsCount(text) {
@@ -114,8 +163,9 @@ class ReyanTechClient {
   getStandardHeaders(token) {
     const headers = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/json',
-      'Accept-Language': 'en-US,en;q=0.9'
+      'Accept': 'application/json, text/plain, */*',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'Content-Type': 'application/json'
     };
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
@@ -143,9 +193,8 @@ class ReyanTechClient {
     const headers = this.getStandardHeaders(token || this.defaultToken);
 
     try {
-      console.log(`[ReyanTech] Sending SMS to ${mobile} (Ref: ${reference}, Sender: ${payload.sender_id})...`);
-      const response = await axios.get(this.apiUrl, {
-        params: payload,
+      console.log(`[ReyanTech] Sending SMS via POST (JSON) to ${mobile} (Ref: ${reference}, Sender: ${payload.sender_id})...`);
+      const response = await axios.post(this.apiUrl, payload, {
         headers,
         timeout: 15000
       });
@@ -189,9 +238,8 @@ class ReyanTechClient {
     const headers = this.getStandardHeaders(token || this.defaultToken);
 
     try {
-      console.log(`[ReyanTech] Fetching balance for sender_id: ${payload.sender_id} (Client ID: ${payload.ClientID})...`);
-      const response = await axios.get(this.balanceUrl, {
-        params: payload,
+      console.log(`[ReyanTech] Fetching balance via POST (JSON) for sender_id: ${payload.sender_id} (Client ID: ${payload.ClientID})...`);
+      const response = await axios.post(this.balanceUrl, payload, {
         headers,
         timeout: 10000
       });
