@@ -242,7 +242,8 @@ const Index = () => {
     savePrintedReceipts, 
     getPrintedReceipts, 
     getUnsyncedReceipts, 
-    clearUnsyncedReceipts, 
+    getUnsyncedSales,
+    clearUnsyncedReceipts,
     markReceiptSynced,
     isReady,
     getFarmers,
@@ -544,6 +545,17 @@ const Index = () => {
         return;
       }
 
+      if (!isForced) {
+        try {
+          const unsyncedR = await getUnsyncedReceipts();
+          const unsyncedS = await getUnsyncedSales();
+          if (unsyncedR.length > 0 || unsyncedS.length > 0) {
+            console.log(`🚦 Cumulative refresh (${reason}): deferred (${unsyncedR.length} receipts / ${unsyncedS.length} sales pending sync)`);
+            return;
+          }
+        } catch {}
+      }
+
       if (refreshInProgress) {
         console.log(`🔄 Cumulative refresh (${reason}): queued (another refresh in progress)`);
         pendingRefresh = reason;
@@ -734,6 +746,16 @@ const Index = () => {
     
     const prefetchCumulatives = async () => {
       try {
+        // Skip pre-fetch if there are unsynced pending transactions waiting to be uploaded.
+        // Defer pre-fetch so pending transaction sync gets 100% network, CPU, and DB bandwidth.
+        const unsyncedReceipts = await getUnsyncedReceipts();
+        const unsyncedSales = await getUnsyncedSales();
+        if (unsyncedReceipts.length > 0 || unsyncedSales.length > 0) {
+          console.log(`📦 Pre-fetch: deferred (${unsyncedReceipts.length} receipts / ${unsyncedSales.length} sales pending sync)`);
+          (window as any).__cumulativeSyncRunning = false;
+          return;
+        }
+
         // Step 1: Fetch farmer list from API
         const response = await mysqlApi.farmers.getByDevice(deviceFingerprint);
         if (!response.success || !response.data) {

@@ -17,8 +17,8 @@ import { syncSalesFromDB } from '@/utils/salesSyncEngine';
 import { isBuyProduce } from '@/utils/transtypeUtils';
 
 // Batch processing configuration to prevent overwhelming system during bulk sync
-const SYNC_BATCH_SIZE = 5; // v2.12.18: Reduced from 10 to stabilize backend pool
-const SYNC_BATCH_DELAY_MS = 400; // v2.12.18: Increased from 200 for better pacing
+const SYNC_BATCH_SIZE = 10; // Optimized from 5 to 10 for fast pending transaction upload throughput
+const SYNC_BATCH_DELAY_MS = 150; // Optimized from 400ms to 150ms to minimize pacing overhead
 const SYNC_RETRY_DELAY_MS = 2000; // Delay before retrying failed record
 
 // Get offlineFirstMode from localStorage (cached from useAppSettings)
@@ -961,6 +961,20 @@ export const useDataSync = () => {
       }
       if (forceBlocking) setSyncProgress(30);
 
+      // FAST-PATH: Defer heavy background data downloads (farmers, catalogue, route cumulative totals)
+      // during background auto-sync if there are still pending transactions waiting to upload.
+      if (silent && !forceBlocking) {
+        const remainingReceipts = await getUnsyncedReceipts();
+        const remainingSales = await getUnsyncedSales();
+        if (remainingReceipts.length > 0 || remainingSales.length > 0) {
+          console.log(`[SYNC] Pending transactions still present (${remainingReceipts.length} receipts, ${remainingSales.length} sales). Deferring heavy background downloads to prioritize upload speed.`);
+          await updatePendingCount(true);
+          releaseLock();
+          if (mountedRef.current) setIsSyncing(false);
+          return true;
+        }
+      }
+
       // 2, 3, 4, 5. PARALLEL CORE DOWNLOAD PHASE (Routes, Sessions, Farmers, Catalogue Items)
       if (forceBlocking) {
         setSyncStatus('Downloading Full Data...');
@@ -1247,13 +1261,15 @@ export const useDataSync = () => {
     
     const unregister = registerOnlineHandler(() => {
       if (mountedRef.current && isReady && isAuthenticated && isDeviceAuthorized !== false) {
-        console.log('[ONLINE] Online handler triggered — executing full background sync');
-        syncAllData(true, false);
+        console.log('[ONLINE] Online handler triggered — syncing pending transactions first');
+        syncPendingTransactionsOnly().then(() => {
+          syncAllData(true, false);
+        });
       }
     });
 
     return unregister;
-  }, [isReady, registerOnlineHandler, syncAllData, offlineFirstMode, isDeviceAuthorized, isAuthenticated, settings?.ccode]);
+  }, [isReady, registerOnlineHandler, syncPendingTransactionsOnly, syncAllData, offlineFirstMode, isDeviceAuthorized, isAuthenticated, settings?.ccode]);
 
   // Periodic sync every 5 minutes (only in background sync mode, online=0)
   useEffect(() => {
@@ -1261,8 +1277,10 @@ export const useDataSync = () => {
 
     periodicSyncRef.current = setInterval(() => {
       if (navigator.onLine && mountedRef.current && isAuthenticated && isDeviceAuthorized !== false) {
-        console.log('[SYNC] Periodic background sync running full sync');
-        syncAllData(true, false);
+        console.log('[SYNC] Periodic background sync running fast pending transactions sync');
+        syncPendingTransactionsOnly().then(() => {
+          syncAllData(true, false);
+        });
       }
     }, 5 * 60 * 1000);
 
@@ -1271,7 +1289,7 @@ export const useDataSync = () => {
         clearInterval(periodicSyncRef.current);
       }
     };
-  }, [isReady, offlineFirstMode, isDeviceAuthorized, isAuthenticated, syncAllData, settings?.ccode]);
+  }, [isReady, offlineFirstMode, isDeviceAuthorized, isAuthenticated, syncPendingTransactionsOnly, syncAllData, settings?.ccode]);
 
   // Update pending count on mount and when receipts are saved or device is authorized
   useEffect(() => {
@@ -1287,12 +1305,12 @@ export const useDataSync = () => {
       }, 3000);
     };
 
-    // Auto-sync event listener for full background sync
+    // Auto-sync event listener for fast pending sync
     const handleAutoSyncTrigger = (e: any) => {
       if (navigator.onLine && isAuthenticated && isDeviceAuthorized !== false && !isSyncing && !offlineFirstMode) {
         const source = e.detail?.source || 'unknown';
-        console.log(`[SYNC] Auto-sync event received (source=${source}) — executing full background sync`);
-        syncAllData(true, false);
+        console.log(`[SYNC] Auto-sync event received (source=${source}) — executing fast pending transactions sync`);
+        syncPendingTransactionsOnly();
       }
     };
 
@@ -1325,7 +1343,7 @@ export const useDataSync = () => {
       window.removeEventListener('triggerAutoSync', handleAutoSyncTrigger as EventListener);
       window.removeEventListener('deviceAuthorized', handleDeviceAuthorized as EventListener);
     };
-  }, [isReady, updatePendingCount, syncAllData, isAuthenticated, isDeviceAuthorized, offlineFirstMode, isSyncing, settings?.ccode]);
+  }, [isReady, updatePendingCount, syncPendingTransactionsOnly, syncAllData, isAuthenticated, isDeviceAuthorized, offlineFirstMode, isSyncing, settings?.ccode]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -1338,6 +1356,7 @@ export const useDataSync = () => {
   return {
     syncAllData,
     syncOfflineReceipts,
+    syncPendingTransactionsOnly,
     isSyncing,
     isBlockingSync,
     syncStatus,
