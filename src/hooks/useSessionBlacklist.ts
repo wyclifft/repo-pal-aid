@@ -3,6 +3,7 @@ import { useIndexedDB } from './useIndexedDB';
 import { mysqlApi } from '@/services/mysqlApi';
 import { generateDeviceFingerprint } from '@/utils/deviceFingerprint';
 import { type MilkCollection } from '@/lib/supabase';
+import { isSameSession } from '@/utils/sessionMetadata';
 
 interface BlacklistEntry {
   farmerId: string;
@@ -50,7 +51,8 @@ export interface BlacklistDetail {
 
 export const useSessionBlacklist = (
   activeSessionTimeFrom?: number,
-  activeSeasonCode?: string // v2.10.60: SCODE for coffee orgs (e.g. 'S0002')
+  activeSeasonCode?: string, // v2.10.60: SCODE for coffee orgs (e.g. 'S0002')
+  activeSessionObject?: any
 ) => {
   const [blacklistedFarmerIds, setBlacklistedFarmerIds] = useState<Set<string>>(new Set());
   const [blacklistedFarmerDetails, setBlacklistedFarmerDetails] = useState<Map<string, BlacklistDetail>>(new Map());
@@ -59,7 +61,9 @@ export const useSessionBlacklist = (
 
   // Derive session from activeSeasonCode or activeSession's time_from if provided
   const getSessionType = useCallback((): 'AM' | 'PM' => {
-    const rawCode = String(activeSeasonCode || '').trim().toUpperCase();
+    const rawCode = String(
+      (activeSessionObject as any)?.descript || (activeSessionObject as any)?.session || activeSeasonCode || ''
+    ).trim().toUpperCase();
     if (rawCode === 'PM' || rawCode.includes('PM') || rawCode.includes('EVENING') || rawCode.includes('AFTERNOON')) {
       return 'PM';
     }
@@ -75,7 +79,7 @@ export const useSessionBlacklist = (
       return hour >= 12 ? 'PM' : 'AM';
     }
     return getCurrentSessionType();
-  }, [activeSessionTimeFrom, activeSeasonCode]);
+  }, [activeSessionTimeFrom, activeSeasonCode, activeSessionObject]);
 
   // Build blacklist from IndexedDB (unsynced/synced submissions) and online API (synced submissions)
   // NOTE: We do NOT check capturedCollections - blacklisting only applies AFTER successful submission
@@ -90,6 +94,7 @@ export const useSessionBlacklist = (
     const sessionType = getSessionType();
     const coffee = isCoffeeOrg();
     const seasonCode = String(activeSeasonCode || '').trim();
+    const targetSession = activeSessionObject || activeSeasonCode || activeSessionTimeFrom;
     // v2.10.63: surface the coffee-org SCODE-missing bug instead of failing silently.
     if (coffee && !seasonCode) {
       console.warn('[WARN] Coffee org with empty seasonCode — using date-only fallback for duplicate blacklist');
@@ -134,12 +139,8 @@ export const useSessionBlacklist = (
               sessionMatches = true; // date already matched above
             }
           } else {
-            // Dairy: AM/PM. Tolerate legacy stamps like 'AM SESSION', 'MORNING', etc.
-            const rSession = String(r.session || '').trim().toUpperCase();
-            sessionMatches = rSession === sessionType ||
-              rSession.includes(sessionType) ||
-              (sessionType === 'AM' && (rSession.includes('MORNING') || rSession === '1')) ||
-              (sessionType === 'PM' && (rSession.includes('EVENING') || rSession.includes('AFTERNOON') || rSession === '2'));
+            // Dairy: check exact or alias session match without cross-matching distinct AFTERNOON / EVENING sessions
+            sessionMatches = isSameSession(targetSession, r.session, false);
           }
 
           if (sessionMatches) {
@@ -183,11 +184,7 @@ export const useSessionBlacklist = (
                 sessionMatches = true;
               }
             } else {
-              const cSession = String(c.session || '').trim().toUpperCase();
-              sessionMatches = cSession === sessionType ||
-                cSession.includes(sessionType) ||
-                (sessionType === 'AM' && (cSession.includes('MORNING') || cSession === '1')) ||
-                (sessionType === 'PM' && (cSession.includes('EVENING') || cSession.includes('AFTERNOON') || cSession === '2'));
+              sessionMatches = isSameSession(targetSession, c.session, false);
             }
 
             if (sessionMatches) {
@@ -214,7 +211,8 @@ export const useSessionBlacklist = (
     } finally {
       setIsLoading(false);
     }
-  }, [getSessionType, getRecentReceipts, getFarmers, activeSeasonCode]);
+  }, [getSessionType, getRecentReceipts, getFarmers, activeSeasonCode, activeSessionObject, activeSessionTimeFrom]);
+
 
   // Add a farmer to the blacklist (called after successful submission, not capture)
   const addToBlacklist = useCallback((farmerId: string, details?: BlacklistDetail) => {

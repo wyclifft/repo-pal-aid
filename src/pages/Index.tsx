@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { formatWeight, roundWeight } from '@/utils/weightUtils';
+import { formatWeight, roundWeight, getZeroThreshold, isTwoDecimalScale } from '@/utils/weightUtils';
 import { useNavigate } from 'react-router-dom';
 import { MoreVertical, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -381,7 +381,7 @@ const Index = () => {
   const activeSeasonCode = activeSession
     ? String((activeSession as any).SCODE ?? (activeSession as any).scode ?? '').trim()
     : undefined;
-  const { blacklistedFarmerIds, getBlacklistDetail, isBlacklisted, addToBlacklist, refreshBlacklist, clearBlacklist, getSessionType } = useSessionBlacklist(activeSessionTimeFrom, activeSeasonCode);
+  const { blacklistedFarmerIds, getBlacklistDetail, isBlacklisted, addToBlacklist, refreshBlacklist, clearBlacklist, getSessionType } = useSessionBlacklist(activeSessionTimeFrom, activeSeasonCode, activeSession);
   
   // Local session-scoped set to track submitted farmers (extra safeguard for edge cases)
   // This covers scenarios where IndexedDB might not have the record yet
@@ -1146,12 +1146,13 @@ const Index = () => {
     }
   }, [weight, lastSavedWeight]);
 
-  // zeroOpt: Continuously check weight - unlock when it drops to ≤0.2 kg
+  // zeroOpt: Continuously check weight - unlock when it drops to <= zeroThreshold
   // This applies to BOTH scale readings AND manual weight changes
   useEffect(() => {
-    if (requireZeroScale && captureLocked && weight <= 0.2) {
+    const zeroThresh = getZeroThreshold();
+    if (requireZeroScale && captureLocked && weight <= zeroThresh) {
       setCaptureLocked(false);
-      console.log('🔓 zeroOpt: Weight ≤0.2 kg detected, captureLocked=false, next capture allowed');
+      console.log(`🔓 zeroOpt: Weight <= ${zeroThresh} kg detected, captureLocked=false, next capture allowed`);
     }
   }, [weight, requireZeroScale, captureLocked]);
 
@@ -1442,8 +1443,9 @@ const Index = () => {
     // zeroOpt enforcement (psettings.zeroopt=1):
     // While captureLocked=true, do NOT allow capture (scale or manual)
     // Only one capture per unlock - lock must reset before another record can be captured
-    if (requireZeroScale && captureLocked && weight > 0.2) {
-      toast.error('Weight must drop to 0.2 Kg or below before next capture. Clear weight or remove container.');
+    const zeroThresh = getZeroThreshold();
+    if (requireZeroScale && captureLocked && weight > zeroThresh) {
+      toast.error(`Weight must drop to ${zeroThresh} Kg or below before next capture. Clear weight or remove container.`);
       return;
     }
 
@@ -1653,94 +1655,150 @@ const Index = () => {
     if (isSubmitting) return;
     setIsSubmitting(true);
 
-    const deviceFingerprint = await generateDeviceFingerprint();
-    
-    // Pre-submit validation for multOpt=0 (instant check)
-    for (const capture of capturedCollections) {
-      if (isSellProduce(capture.transtype, true)) continue;
-      
-      if (capture.multOpt === 0) {
-        const cleanFarmerId = capture.farmer_id.replace(/^#/, '').trim();
-        if (sessionSubmittedFarmers.has(cleanFarmerId) || isBlacklisted(cleanFarmerId)) {
-          toast.error(
-            `${capture.farmer_name} has already submitted in this session. Clear captures and try again.`,
-            { duration: 4000 }
-          );
-          setCapturedCollections([]);
-          setIsSubmitting(false);
-          return;
-        }
-      }
-    }
-
-    // 1. INSTANT LOCAL SAVE & RECEIPT PRODUCTION (0.1ms / < 1ms response)
-    const printData = {
-      collections: [...capturedCollections],
-      companyName,
-      printCopies,
-      routeLabel,
-      periodLabel,
-      locationCode: selectedRouteCode,
-      locationName: routeName,
-      clerkName: currentUser?.username || '',
-      productName: selectedProduct?.descript,
-      shouldShowCumulativeForFarmer: showCumulative && collectionMode === 'buy',
-      farmerIdForCumulative: selectedFarmer?.farmer_id?.replace(/^#/, '').trim() || '',
-      productIcode: selectedProduct?.icode,
-      routeCode: cumulativeRouteCode,
-      previousCumulativeTotal: cumulativeFrequency?.total ?? 0,
-      justSubmittedWeight: roundWeight(capturedCollections.reduce((sum, c) => sum + Number(c.weight || 0), 0), 3),
-      submittedRefs: capturedCollections.map((c) => c.reference_no).filter(Boolean) as string[],
-      memberRoute: (selectedFarmer?.route || capturedCollections[0]?.route || '').trim(),
-      deliveredBy: selectedDeliverer
-        ? `${selectedDeliverer.farmer_id} - ${selectedDeliverer.name}`
-        : (deliveredBy || 'owner'),
-    };
-
     try {
+      const deviceFingerprint = await generateDeviceFingerprint();
+      
+      // Pre-submit validation for multOpt=0 (instant check)
       for (const capture of capturedCollections) {
-        const referenceNo = capture.reference_no;
-        const saveResult = await saveReceipt({ ...capture, reference_no: referenceNo });
-        if (saveResult?.success) {
-          saveToLocalDB(referenceNo, 'milk_collection', capture, currentUser?.user_id, deviceFingerprint).catch(() => {});
+        if (isSellProduce(capture.transtype, true)) continue;
+
+        if (capture.multOpt === 0) {
+          const cleanFarmerId = capture.farmer_id.replace(/^#/, '').trim();
+          if (sessionSubmittedFarmers.has(cleanFarmerId) || isBlacklisted(cleanFarmerId)) {
+            toast.error(
+              `${capture.farmer_name} has already submitted in this session. Clear captures and try again.`,
+              { duration: 4000 }
+            );
+            setCapturedCollections([]);
+            return;
+          }
         }
       }
-      window.dispatchEvent(new Event('receiptSaved'));
-    } catch (err) {
-      console.error('[ERROR] Instant local save failed:', err);
-    }
 
-    // Update blacklist & session tracking immediately
-    const newlySubmittedFarmers = new Set<string>();
-    capturedCollections.forEach(capture => {
-      if (!isSellProduce(capture.transtype, true) && capture.multOpt === 0) {
-        const cleanId = capture.farmer_id.replace(/^#/, '').trim();
-        addToBlacklist(cleanId);
-        newlySubmittedFarmers.add(cleanId);
-      }
-    });
-    if (newlySubmittedFarmers.size > 0) {
-      setSessionSubmittedFarmers(prev => new Set([...prev, ...newlySubmittedFarmers]));
-    }
-    setRefreshTrigger(prev => prev + 1);
-
-    // 2. INSTANT UI RESET & RECEIPT MODAL (< 1ms response time)
-    if (showCollection) {
-      const prevCum = printData.previousCumulativeTotal;
-      const justSubmitted = printData.justSubmittedWeight;
-      const instantTotal = prevCum + justSubmitted;
-
-      const computedCumulative = {
-        total: instantTotal,
-        byProduct: printData.productIcode
-          ? [{ icode: printData.productIcode, product_name: printData.productName || printData.productIcode, weight: instantTotal }]
-          : (cumulativeFrequency?.byProduct || [])
+      // 1. INSTANT LOCAL SAVE & RECEIPT PRODUCTION (0.1ms / < 1ms response)
+      const printData = {
+        collections: [...capturedCollections],
+        companyName,
+        printCopies,
+        routeLabel,
+        periodLabel,
+        locationCode: selectedRouteCode,
+        locationName: routeName,
+        clerkName: currentUser?.username || '',
+        productName: selectedProduct?.descript,
+        shouldShowCumulativeForFarmer: showCumulative && collectionMode === 'buy',
+        farmerIdForCumulative: selectedFarmer?.farmer_id?.replace(/^#/, '').trim() || '',
+        productIcode: selectedProduct?.icode,
+        routeCode: cumulativeRouteCode,
+        previousCumulativeTotal: cumulativeFrequency?.total ?? 0,
+        justSubmittedWeight: roundWeight(capturedCollections.reduce((sum, c) => sum + roundWeight(Number(c.weight || 0), isTwoDecimalScale() ? 2 : 1), 0), isTwoDecimalScale() ? 2 : 1),
+        submittedRefs: capturedCollections.map((c) => c.reference_no).filter(Boolean) as string[],
+        memberRoute: (selectedFarmer?.route || capturedCollections[0]?.route || '').trim(),
+        deliveredBy: selectedDeliverer
+          ? `${selectedDeliverer.farmer_id} - ${selectedDeliverer.name}`
+          : (deliveredBy || 'owner'),
       };
 
-      if (printCopies === 0) {
-        setCumulativeFrequency(computedCumulative);
-        setIsSubmitting(false);
-        setReceiptModalOpen(true);
+      try {
+        for (const capture of capturedCollections) {
+          const referenceNo = capture.reference_no;
+          const savePromise = saveReceipt({ ...capture, reference_no: referenceNo });
+          const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Save timeout')), 1500));
+          try {
+            const saveResult: any = await Promise.race([savePromise, timeoutPromise]);
+            if (saveResult?.success) {
+              saveToLocalDB(referenceNo, 'milk_collection', capture, currentUser?.user_id, deviceFingerprint).catch(() => {});
+            }
+          } catch (saveErr) {
+            console.warn('[DB] Save receipt timed out or failed, continuing:', saveErr);
+          }
+        }
+        window.dispatchEvent(new Event('receiptSaved'));
+      } catch (err) {
+        console.error('[ERROR] Instant local save failed:', err);
+      }
+
+      // Update blacklist & session tracking immediately
+      const newlySubmittedFarmers = new Set<string>();
+      capturedCollections.forEach(capture => {
+        if (!isSellProduce(capture.transtype, true) && capture.multOpt === 0) {
+          const cleanId = capture.farmer_id.replace(/^#/, '').trim();
+          addToBlacklist(cleanId);
+          newlySubmittedFarmers.add(cleanId);
+        }
+      });
+      if (newlySubmittedFarmers.size > 0) {
+        setSessionSubmittedFarmers(prev => new Set([...prev, ...newlySubmittedFarmers]));
+      }
+      setRefreshTrigger(prev => prev + 1);
+
+      // 2. INSTANT UI RESET & RECEIPT MODAL (< 1ms response time)
+      if (showCollection) {
+        const prevCum = printData.previousCumulativeTotal;
+        const justSubmitted = printData.justSubmittedWeight;
+        const instantTotal = prevCum + justSubmitted;
+
+        const computedCumulative = {
+          total: instantTotal,
+          byProduct: printData.productIcode
+            ? [{ icode: printData.productIcode, product_name: printData.productName || printData.productIcode, weight: instantTotal }]
+            : (cumulativeFrequency?.byProduct || [])
+        };
+
+        if (printCopies === 0) {
+          setCumulativeFrequency(computedCumulative);
+          setReceiptModalOpen(true);
+          addMilkReceipt(printData.collections, computedCumulative.total, computedCumulative.byProduct, {
+            routeLabel: printData.routeLabel,
+            periodLabel: printData.periodLabel,
+            locationCode: printData.locationCode,
+            locationName: printData.locationName,
+            productName: printData.productName,
+            memberRoute: printData.memberRoute
+          }).catch(() => {});
+          window.dispatchEvent(new CustomEvent('receiptModalClosed'));
+          window.dispatchEvent(new CustomEvent('syncComplete'));
+
+          triggerBackgroundSync(capturedCollections, deviceFingerprint, printData, lastCumulativeResult => {});
+          return;
+        }
+
+        setCapturedCollections([]);
+        setCumulativeFrequency(undefined);
+        setFarmerId('');
+        setFarmerName('');
+        setSelectedFarmer(null);
+        setSearchValue('');
+        // If zeroOpt=1 and scale is locked, weight remains until cleared by scale returning to zero (<=0.2 kg)
+        if (!requireZeroScale || !captureLocked) {
+          setWeight(0);
+          setGrossWeight(0);
+        }
+        setLastSavedWeight(0);
+        setDeliveredBy('owner');
+
+        window.dispatchEvent(new CustomEvent('receiptModalClosed'));
+        window.dispatchEvent(new CustomEvent('syncComplete'));
+
+        // Print directly instantly with optimistic cumulative frequency and byProduct
+        printMilkReceiptDirect(printData.collections, {
+          companyName: printData.companyName,
+          printCopies: printData.printCopies,
+          routeLabel: printData.routeLabel,
+          periodLabel: printData.periodLabel,
+          locationCode: printData.locationCode,
+          locationName: printData.locationName,
+          cumulativeFrequency: computedCumulative.total,
+          cumulativeByProduct: computedCumulative.byProduct,
+          showCumulativeFrequency: printData.shouldShowCumulativeForFarmer,
+          clerkName: printData.clerkName,
+          productName: printData.productName,
+          memberRoute: printData.memberRoute,
+          deliveredBy: printData.deliveredBy,
+          orgtype: settings.orgtype,
+          showProductName,
+        }).catch(err => console.warn('Direct print failed:', err));
+
         addMilkReceipt(printData.collections, computedCumulative.total, computedCumulative.byProduct, {
           routeLabel: printData.routeLabel,
           periodLabel: printData.periodLabel,
@@ -1749,63 +1807,16 @@ const Index = () => {
           productName: printData.productName,
           memberRoute: printData.memberRoute
         }).catch(() => {});
-        window.dispatchEvent(new CustomEvent('receiptModalClosed'));
-        window.dispatchEvent(new CustomEvent('syncComplete'));
 
+        // Trigger background sync
         triggerBackgroundSync(capturedCollections, deviceFingerprint, printData, lastCumulativeResult => {});
-        return;
+      } else {
+        setReceiptModalOpen(true);
       }
-
-      setCapturedCollections([]);
-      setCumulativeFrequency(undefined);
-      setFarmerId('');
-      setFarmerName('');
-      setSelectedFarmer(null);
-      setSearchValue('');
-      // If zeroOpt=1 and scale is locked, weight remains until cleared by scale returning to zero (<=0.2 kg)
-      if (!requireZeroScale || !captureLocked) {
-        setWeight(0);
-        setGrossWeight(0);
-      }
-      setLastSavedWeight(0);
-      setDeliveredBy('owner');
-      
-      setIsSubmitting(false);
-      window.dispatchEvent(new CustomEvent('receiptModalClosed'));
-      window.dispatchEvent(new CustomEvent('syncComplete'));
-
-      // Print directly instantly with optimistic cumulative frequency and byProduct
-      printMilkReceiptDirect(printData.collections, {
-        companyName: printData.companyName,
-        printCopies: printData.printCopies,
-        routeLabel: printData.routeLabel,
-        periodLabel: printData.periodLabel,
-        locationCode: printData.locationCode,
-        locationName: printData.locationName,
-        cumulativeFrequency: computedCumulative.total,
-        cumulativeByProduct: computedCumulative.byProduct,
-        showCumulativeFrequency: printData.shouldShowCumulativeForFarmer,
-        clerkName: printData.clerkName,
-        productName: printData.productName,
-        memberRoute: printData.memberRoute,
-        deliveredBy: printData.deliveredBy,
-        orgtype: settings.orgtype,
-        showProductName,
-      }).catch(err => console.warn('Direct print failed:', err));
-
-      addMilkReceipt(printData.collections, computedCumulative.total, computedCumulative.byProduct, {
-        routeLabel: printData.routeLabel,
-        periodLabel: printData.periodLabel,
-        locationCode: printData.locationCode,
-        locationName: printData.locationName,
-        productName: printData.productName,
-        memberRoute: printData.memberRoute
-      }).catch(() => {});
-
-      // Trigger background sync
-      triggerBackgroundSync(capturedCollections, deviceFingerprint, printData, lastCumulativeResult => {});
-    } else {
-      setReceiptModalOpen(true);
+    } catch (error) {
+      console.error('[SUBMIT] Error during submission:', error);
+      toast.error('Submission failed. Please try again.');
+    } finally {
       setIsSubmitting(false);
     }
   };
@@ -2175,6 +2186,7 @@ const Index = () => {
   const cleanFarmerIdForCheck = farmerId?.replace(/^#/, '').trim() || '';
   
   const isSelectedFarmerBlacklisted =
+    collectionMode === 'buy' &&
     !!selectedFarmer &&
     (selectedFarmer.multOpt ?? 1) === 0 &&
     !!farmerId &&
@@ -2232,7 +2244,7 @@ const Index = () => {
           onTareWeightChange={setTareWeight}
           sackTareWeight={sackTareWeight}
           allowSackEdit={allowSackEdit}
-          zeroOptBlocked={requireZeroScale && captureLocked && weight > 0.2}
+          zeroOptBlocked={requireZeroScale && captureLocked && weight > getZeroThreshold()}
           deliveredBy={deliveredBy}
           onDeliveredByChange={handleDeliveredByChange}
           onDeliveredByMemberSelect={setSelectedDeliverer}
@@ -2261,8 +2273,8 @@ const Index = () => {
           blacklistedFarmerIds={blacklistedFarmerIds}
           sessionSubmittedFarmerIds={sessionSubmittedFarmers}
           allFarmers={allCompanyFarmers}
-          captureDisabled={captureDisabledForSelectedFarmer}
-          submitDisabled={submitDisabledForSelectedFarmer}
+          captureDisabled={(appSettings.stableopt === 1 && !isScaleStable && entryType === 'scale') || isSessionExpired}
+          submitDisabled={capturedCollections.length === 0}
           allowDigital={captureMode.allowDigital}
           allowManual={captureMode.allowManual}
           isManualOverride={captureMode.isManualOverride}
@@ -2273,7 +2285,7 @@ const Index = () => {
           onTareWeightChange={setTareWeight}
           sackTareWeight={sackTareWeight}
           allowSackEdit={allowSackEdit}
-          zeroOptBlocked={requireZeroScale && captureLocked && weight > 0.2}
+          zeroOptBlocked={requireZeroScale && captureLocked && weight > getZeroThreshold()}
           deliveredBy={deliveredBy}
           onDeliveredByChange={handleDeliveredByChange}
           onDeliveredByMemberSelect={setSelectedDeliverer}

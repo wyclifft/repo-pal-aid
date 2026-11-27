@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { formatWeight, roundWeight } from '@/utils/weightUtils';
+import { formatWeight, roundWeight, isTwoDecimalScale } from '@/utils/weightUtils';
 import { CornerDownLeft, Search, X } from 'lucide-react';
 import { type Farmer, type MilkCollection } from '@/lib/supabase';
 import { type Route, type Session, mysqlApi } from '@/services/mysqlApi';
@@ -14,6 +14,7 @@ import { CoffeeWeightDisplay } from './CoffeeWeightDisplay';
 import { DuplicateDeliveryDialog, type DuplicateDeliveryReason } from './DuplicateDeliveryDialog';
 import { InactiveMemberDialog } from './InactiveMemberDialog';
 import { isFarmerInactive } from '@/hooks/useFarmerResolution';
+import { isSameSession } from '@/utils/sessionMetadata';
 import { toast } from 'sonner';
 
 interface BuyProduceScreenProps {
@@ -317,11 +318,7 @@ export const BuyProduceScreen = ({
           : today;
         if (receiptDate !== today) return false;
 
-        const rSession = String(r.session || '').trim().toUpperCase();
-        return rSession === currentSessionType ||
-          rSession.includes(currentSessionType) ||
-          (currentSessionType === 'AM' && (rSession.includes('MORNING') || rSession === '1')) ||
-          (currentSessionType === 'PM' && (rSession.includes('EVENING') || rSession.includes('AFTERNOON') || rSession === '2'));
+        return isSameSession(session, r.session, isCoffee);
       });
 
       if (localMatch) {
@@ -351,21 +348,17 @@ export const BuyProduceScreen = ({
       const collections = await Promise.race([onlinePromise, timeoutPromise]);
 
       if (collections && collections.length > 0) {
-        const match = collections.find(c => {
-          const cSession = String(c.session || '').trim().toUpperCase();
-          return cSession === currentSessionType ||
-            cSession.includes(currentSessionType) ||
-            (currentSessionType === 'AM' && (cSession.includes('MORNING') || cSession === '1')) ||
-            (currentSessionType === 'PM' && (cSession.includes('EVENING') || cSession.includes('AFTERNOON') || cSession === '2'));
-        }) || collections[0];
+        const match = collections.find(c => isSameSession(session, c.session, isCoffee));
 
-        const matchDevcode = match.devcode || 'Other Device';
-        const matchRoute = match.route || farmer.route;
-        return {
-          isDuplicate: true,
-          devcode: matchDevcode,
-          route: matchRoute
-        };
+        if (match) {
+          const matchDevcode = match.devcode || 'Other Device';
+          const matchRoute = match.route || farmer.route;
+          return {
+            isDuplicate: true,
+            devcode: matchDevcode,
+            route: matchRoute
+          };
+        }
       }
     } catch (e) {
       console.warn('Online duplicate check failed:', e);
@@ -606,7 +599,8 @@ export const BuyProduceScreen = ({
   }, []);
 
   // Calculate total captured weight for current farmer
-  const totalCapturedWeight = roundWeight(capturedCollections.reduce((sum, c) => sum + (Number(c.weight) || 0), 0), 3);
+  const precision = isTwoDecimalScale() ? 2 : 1;
+  const totalCapturedWeight = roundWeight(capturedCollections.reduce((sum, c) => sum + roundWeight(Number(c.weight) || 0, precision), 0), precision);
 
   return (
     <div className="min-h-screen min-h-[100dvh] bg-gradient-to-b from-teal-100 to-teal-200 flex flex-col overflow-x-hidden">

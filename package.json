@@ -1,7 +1,7 @@
 {
   "name": "vite_react_shadcn_ts",
   "private": true,
-  "version": "2.12.108",
+  "version": "2.12.109",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -177,3 +177,84 @@ export const resolveDashboardMilkSessionId = (): string | null => {
   }
 };
 
+/**
+ * Helper to check if a receipt/transaction session matches the active session.
+ * Handles exact matches, codes (SCODE/Icode), and alias mappings (AM/MORNING, PM/AFTERNOON/EVENING),
+ * while ensuring distinct sessions like AFTERNOON and EVENING do NOT falsely cross-match.
+ */
+export const isSameSession = (
+  activeSessionInput: any, // string, Session object, or code
+  receiptSessionInput: string | undefined | null,
+  isCoffee: boolean = false
+): boolean => {
+  const rSession = String(receiptSessionInput || '').trim().toUpperCase();
+  if (!rSession) return false;
+
+  // For Coffee orgs: exact match against season_code / SCODE
+  if (isCoffee) {
+    const activeCode = typeof activeSessionInput === 'string'
+      ? activeSessionInput.trim().toUpperCase()
+      : String(
+          activeSessionInput?.SCODE ||
+          activeSessionInput?.Icode ||
+          activeSessionInput?.descript ||
+          activeSessionInput?.session ||
+          ''
+        ).trim().toUpperCase();
+    return !activeCode || rSession === activeCode;
+  }
+
+  // Extract active session descriptors
+  let activeDescript = '';
+  let activeIcode = '';
+  let activeId = '';
+
+  if (typeof activeSessionInput === 'string') {
+    activeDescript = activeSessionInput.trim().toUpperCase();
+  } else if (activeSessionInput && typeof activeSessionInput === 'object') {
+    activeDescript = String(activeSessionInput.descript || activeSessionInput.session || '').trim().toUpperCase();
+    activeIcode = String(activeSessionInput.Icode || activeSessionInput.SCODE || '').trim().toUpperCase();
+    activeId = String(activeSessionInput.id || activeSessionInput.ID || '').trim().toUpperCase();
+  }
+
+  // 1. Direct exact matches
+  if (activeDescript && rSession === activeDescript) return true;
+  if (activeIcode && rSession === activeIcode) return true;
+  if (activeId && rSession === activeId) return true;
+
+  // 2. Specific Session Type Checking
+  const isMorningActive = activeDescript.includes('MORN') || activeDescript === 'AM' || activeIcode === '1' || activeDescript.includes('AM');
+  const isAfternoonActive = activeDescript.includes('AFTER') || activeDescript.includes('NOON') || activeDescript === 'AF';
+  const isEveningActive = activeDescript.includes('EVEN') || activeDescript.includes('NIGHT') || activeDescript === 'EV' || activeDescript === 'EVE';
+  const isGenericPmActive = activeDescript === 'PM' || activeIcode === 'PM' || activeIcode === '2';
+
+  const isMorningReceipt = rSession.includes('MORN') || rSession === 'AM' || rSession === '1' || rSession.includes('AM');
+  const isAfternoonReceipt = rSession.includes('AFTER') || rSession.includes('NOON') || rSession === 'AF';
+  const isEveningReceipt = rSession.includes('EVEN') || rSession.includes('NIGHT') || rSession === 'EV' || rSession === 'EVE';
+  const isGenericPmReceipt = rSession === 'PM' || rSession === '2';
+
+  // If active is Morning
+  if (isMorningActive) {
+    return isMorningReceipt;
+  }
+
+  // If active is Afternoon
+  if (isAfternoonActive) {
+    return isAfternoonReceipt || (isGenericPmReceipt && !isEveningReceipt);
+  }
+
+  // If active is Evening
+  if (isEveningActive) {
+    return isEveningReceipt || (isGenericPmReceipt && !isAfternoonReceipt);
+  }
+
+  // If active is generic PM
+  if (isGenericPmActive) {
+    return isAfternoonReceipt || isEveningReceipt || isGenericPmReceipt;
+  }
+
+  // Fallback string inclusion match
+  return rSession.includes(activeDescript) || activeDescript.includes(rSession);
+};
+
+

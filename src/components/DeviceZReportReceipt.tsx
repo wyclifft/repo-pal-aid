@@ -517,14 +517,14 @@ export const DeviceZReportReceipt = ({
   const routeLabel = data.routeLabel || 'Center';
 
   // Get last 5 digits of reference number
-  const getShortRef = (refno: string) => (refno || '').slice(-5);
+  const getShortRef = (refno: string) => (refno || '').slice(-8);
 
   // Render transactions for a type group.
   const renderTypeSection = (group: TypeGroup, isFirst: boolean) => {
     const showMoney = !isBuyProduce(group.transtype) && !isSellProduce(group.transtype, true);
     // Same template used for header AND every data row → guaranteed alignment.
     const gridTemplate = showMoney
-      ? 'grid grid-cols-[6ch_5ch_1fr_1fr_5ch] gap-2'
+      ? 'grid grid-cols-[6ch_8ch_1fr_1fr_5ch] gap-2'
       : 'grid grid-cols-[7ch_6ch_1fr_5ch] gap-2';
 
     // Suppress single-product divider when the section only has one product.
@@ -591,7 +591,7 @@ export const DeviceZReportReceipt = ({
                 )}
                 <div className={`${gridTemplate} text-[11px] border-b border-dotted border-muted-foreground/30 py-1`}>
                   <span className="truncate text-left">{tx.farmer_id}</span>
-                  <span className="truncate text-left">{getShortRef(tx.refno)}</span>
+                  <span className="truncate text-left">{getShortRef(tx.transrefno || tx.refno)}</span>
                   <span className="text-right tabular-nums">{qtyDisplay}</span>
                   {showMoney && (
                     <span className="text-right tabular-nums">{Number(tx.amount || 0).toFixed(0)}</span>

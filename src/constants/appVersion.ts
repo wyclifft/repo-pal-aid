@@ -1,4 +1,10 @@
 // Shared app version constant — update here and in android/app/build.gradle
+// v2.12.109: EVENING SESSION DUPLICATE DELIVERY BLOCKAGE & MIDNIGHT FORMATTING FIX.
+//   - Fixed Evening session collection blockage where distinct PM sessions (AFTERNOON vs EVENING) were falsely cross-matched by generic PM wildcard logic.
+//   - Introduced `isSameSession` helper in `sessionMetadata.ts` to strictly enforce session boundaries across IndexedDB receipts and online API checks.
+//   - Fixed online duplicate lookup in `BuyProduceScreen.tsx` to require exact session matches and removed erroneous `collections[0]` fallback.
+//   - Fixed 24-hour midnight formatting in `SessionSelector.tsx` so `24:00` renders as `12:00 AM` instead of `12:00 PM`.
+//
 // v2.12.108: DEVICE SETTINGS UI REFINEMENTS & UNIFIED TYPE DISPLAY.
 //   - Removed Disconnect and Test buttons from Bluetooth Scale card.
 //   - Removed Disconnect button from Printer card.
@@ -1427,12 +1433,20 @@
 //   - Classic printer: Fast-retry (1.5s) on "bt socket closed, read return: -1" error signature.
 //   - CS10 internal printer: Explicit PosApi native library loading and detailed error reporting.
 //
-export const APP_VERSION = '2.12.108';
-export const APP_VERSION_CODE = 259;
+// v2.12.109: EVENING SESSION DUPLICATE DELIVERY BLOCKAGE & MIDNIGHT FORMATTING FIX.
+//   - Fixed Evening session collection blockage where distinct PM sessions (AFTERNOON vs EVENING) were falsely cross-matched by generic PM wildcard logic.
+//   - Introduced `isSameSession` helper in `sessionMetadata.ts` to strictly enforce session boundaries across IndexedDB receipts and online API checks.
+//   - Fixed online duplicate lookup in `BuyProduceScreen.tsx` to require exact session matches and removed erroneous `collections[0]` fallback.
+//   - Fixed 24-hour midnight formatting in `SessionSelector.tsx` so `24:00` renders as `12:00 AM` instead of `12:00 PM`.
+//
+export const APP_VERSION = '2.12.109';
+export const APP_VERSION_CODE = 260;
 
 
 // Short slug embedded in the built APK filename (see android/app/build.gradle).
-export const APP_FIX_TAG = 'scale-printer-autoconnect';
+export const APP_FIX_TAG = 'evening-session-duplicate-fix';
+
+
 
 
 

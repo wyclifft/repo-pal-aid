@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { roundWeight } from '@/utils/weightUtils';
+import { roundWeight, isTwoDecimalScale, getZeroThreshold } from '@/utils/weightUtils';
 import { Capacitor } from '@capacitor/core';
 import { BleClient, BleDevice, numberToUUID } from '@capacitor-community/bluetooth-le';
 import { toast } from 'sonner';
@@ -189,7 +189,8 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
     const recentReadings = readings.slice(-STABLE_READING_COUNT);
     const min = Math.min(...recentReadings);
     const max = Math.max(...recentReadings);
-    return (max - min) <= STABLE_READING_THRESHOLD && min >= -50;
+    const thresh = isTwoDecimalScale() ? 0.02 : STABLE_READING_THRESHOLD;
+    return (max - min) <= thresh && min >= -50;
   }, []);
 
   const lastDispatchedStabilityRef = useRef<boolean | null>(null);
@@ -208,9 +209,10 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
     setLiveWeight(newWeight);
     if (type) setScaleType(type);
     
-    // zeroOpt return-to-zero protection: if weight is <= 0.2 kg, propagate immediately
+    // zeroOpt return-to-zero protection: if weight is <= zeroThreshold kg, propagate immediately
     // so return-to-zero unlocks capture lock immediately even if scale is settling/fluctuating.
-    if (newWeight <= 0.2) {
+    const zeroThresh = getZeroThreshold();
+    if (newWeight <= zeroThresh) {
       onWeightChangeRef.current(newWeight);
       onEntryTypeChangeRef.current('scale');
       updateWaitingState(false);
@@ -222,15 +224,14 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
     }
     
     if (requireStableReading && newWeight !== 0) {
-      // Quantize to display precision (1 decimal place / 0.1 kg) for stability check.
-      // Scales often send unrounded high-precision floats over Bluetooth (e.g. 2.61, 2.58, 2.63)
-      // while displaying 2.6 on their screen. Quantizing ensures stability matches the physical display.
-      const quantizedWeight = Math.round(newWeight * 10) / 10;
+      // Quantize using strict direct truncation (roundWeight) rather than Math.round.
+      // E.g., 1.35 is strictly truncated to 1.3 (not rounded up to 1.4).
+      const quantizedWeight = roundWeight(newWeight, 1);
+      const stepThresh = isTwoDecimalScale() ? 0.02 : STABLE_READING_THRESHOLD;
 
-      // INSTANT FLICKER DETECTOR: If new weight deviates from last stable weight by > 0.08 kg (80g),
-      // lock capture.
+      // INSTANT FLICKER DETECTOR: If new weight deviates from last stable weight, lock capture.
       const isFlickering = lastStableWeightRef.current !== null &&
-        Math.abs(quantizedWeight - lastStableWeightRef.current) > 0.08;
+        Math.abs(quantizedWeight - lastStableWeightRef.current) > (isTwoDecimalScale() ? 0.02 : 0.08);
 
       if (isFlickering) {
         lastStableWeightRef.current = null;
@@ -241,9 +242,9 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
         return;
       }
 
-      // Detect step changes (>= 50g) and flush previous readings immediately
+      // Detect step changes and flush previous readings immediately
       const lastReading = stableReadingsRef.current.length > 0 ? stableReadingsRef.current[stableReadingsRef.current.length - 1] : null;
-      if (lastReading !== null && Math.abs(quantizedWeight - lastReading) >= STABLE_READING_THRESHOLD) {
+      if (lastReading !== null && Math.abs(quantizedWeight - lastReading) >= stepThresh) {
         stableReadingsRef.current = [quantizedWeight];
       } else {
         stableReadingsRef.current.push(quantizedWeight);
@@ -267,7 +268,7 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
         const finalWeight = roundWeight(stableWeight, 3);
         
         // Update and broadcast stable weight (always propagate onWeightChange so parent state stays synced)
-        const isNewStableReading = lastStableWeightRef.current === null || Math.abs(finalWeight - lastStableWeightRef.current) >= STABLE_READING_THRESHOLD;
+        const isNewStableReading = lastStableWeightRef.current === null || Math.abs(finalWeight - lastStableWeightRef.current) >= stepThresh;
         if (isNewStableReading) {
           console.log(`⚖️ Stability reached: ${finalWeight} kg (raw: ${newWeight})`);
           lastStableWeightRef.current = finalWeight;

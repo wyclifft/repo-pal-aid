@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { formatWeight, roundWeight } from '@/utils/weightUtils';
+import { formatWeight, roundWeight, isTwoDecimalScale } from '@/utils/weightUtils';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
@@ -479,7 +479,8 @@ export const ReprintModal = ({
   };
 
   const getTotalWeight = (collections: MilkCollection[]) => {
-    return roundWeight(collections.reduce((sum, r) => sum + (Number(r.weight) || 0), 0), 3);
+    const precision = isTwoDecimalScale() ? 2 : 1;
+    return roundWeight(collections.reduce((sum, r) => sum + roundWeight(Number(r.weight) || 0, precision), 0), precision);
   };
 
   const goToPage = (page: number) => {

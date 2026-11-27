@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { formatWeight, roundWeight } from '@/utils/weightUtils';
+import { formatWeight, roundWeight, isTwoDecimalScale } from '@/utils/weightUtils';
 import { CornerDownLeft, Search, X } from 'lucide-react';
 import { type Farmer, type MilkCollection } from '@/lib/supabase';
 import { type Route, type Session } from '@/services/mysqlApi';
@@ -372,7 +372,8 @@ export const SellProduceScreen = ({
   }, []);
 
   // Calculate total captured weight for current farmer
-  const totalCapturedWeight = roundWeight(capturedCollections.reduce((sum, c) => sum + (Number(c.weight) || 0), 0), 3);
+  const precision = isTwoDecimalScale() ? 2 : 1;
+  const totalCapturedWeight = roundWeight(capturedCollections.reduce((sum, c) => sum + roundWeight(Number(c.weight) || 0, precision), 0), precision);
 
   // Filter suggestions for dropdown based on numeric input (limited to 50 for instant rendering)
   const filteredSuggestions = useMemo(() => {

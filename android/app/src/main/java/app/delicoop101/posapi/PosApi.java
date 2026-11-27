@@ -74,13 +74,34 @@ public final class PosApi {
             try {
                 System.loadLibrary("PosApi");
             } catch (Throwable loadErr) {
-                Log.e(TAG, "Explicit System.loadLibrary(\"PosApi\") failed: " + loadErr, loadErr);
-                appInitDone.set(false);
-                initError = loadErr;
-                return Result.err("HARDWARE_UNAVAILABLE", "PosApi library load failed: " + loadErr.getMessage(), loadErr);
+                boolean loaded = false;
+                String[] fallbackPaths = new String[] {
+                    "/vendor/lib/libPosApi.so",
+                    "/system/lib/libPosApi.so",
+                    "/system/vendor/lib/libPosApi.so"
+                };
+                for (String path : fallbackPaths) {
+                    try {
+                        java.io.File f = new java.io.File(path);
+                        if (f.exists()) {
+                            System.load(path);
+                            Log.i(TAG, "Successfully loaded PosApi via fallback path: " + path);
+                            loaded = true;
+                            break;
+                        }
+                    } catch (Throwable fErr) {
+                        Log.w(TAG, "Fallback System.load(\"" + path + "\") failed: " + fErr);
+                    }
+                }
+                if (!loaded) {
+                    Log.e(TAG, "Explicit System.loadLibrary(\"PosApi\") failed: " + loadErr, loadErr);
+                    appInitDone.set(false);
+                    initError = loadErr;
+                    return Result.err("HARDWARE_UNAVAILABLE", "PosApi library load failed: " + loadErr.getMessage(), loadErr);
+                }
             }
 
-            Sys.Lib_AppInit(ctx);
+            Sys.Lib_AppInit(ctx != null ? ctx.getApplicationContext() : ctx);
             Log.i(TAG, "Sys.Lib_AppInit completed successfully");
             initError = null;
             return Result.ok(0);

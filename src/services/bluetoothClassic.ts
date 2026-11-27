@@ -636,15 +636,16 @@ export const setupClassicScaleDataListener = async (
       serialBuffer = serialBuffer.slice(-1024);
     }
 
-    // Support frame delimiters: \r, \n, =, \x02 (STX), \x03 (ETX), \x00 (NUL), ;, \s{2,}, or lookahead for headers (ST, US, OL, QT, GS, NT, GW, NW)
-    const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]|\s{2,}|(?=(?:ST|US|OL|QT|GS|NT|GW|NW),)/i;
+    // Support frame delimiters: \r, \n, =, \x02 (STX), \x03 (ETX), \x00 (NUL), ;, or lookahead for headers (ST, US, OL, QT, GS, NT, GW, NW, WW, GROSS, NET)
+    const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]|(?=(?:ST|US|OL|QT|GS|NT|GW|NW|WW|GROSS|NET)\b)/i;
 
     if (FRAME_DELIMITER_REGEX.test(serialBuffer)) {
       const lines = serialBuffer.split(FRAME_DELIMITER_REGEX);
+      let pendingTail = '';
       if (!FRAME_DELIMITER_REGEX.test(rawData.slice(-1))) {
-        serialBuffer = lines.pop() || '';
+        pendingTail = lines.pop() || '';
       } else {
-        serialBuffer = '';
+        pendingTail = '';
       }
 
       let latestWeight: number | null = null;
@@ -657,6 +658,18 @@ export const setupClassicScaleDataListener = async (
         }
       }
 
+      // CRITICAL FIX: Check if pendingTail itself is already a complete parseable weight!
+      // (e.g. for leading '=' delimiter scales like "= 00003.4" where rawData.slice(-1) is '4')
+      if (pendingTail.trim()) {
+        const tailWeight = parseSerialWeightData(pendingTail.trim());
+        if (tailWeight !== null) {
+          latestWeight = tailWeight;
+          pendingTail = ''; // Clear pendingTail so it doesn't get trapped or duplicated
+        }
+      }
+
+      serialBuffer = pendingTail;
+
       if (latestWeight !== null) {
         console.log(`⚖️ [BT][scale] Parsed valid weight: ${latestWeight} kg`);
         broadcastScaleWeightUpdate(latestWeight, 'Classic-SPP');
@@ -668,7 +681,7 @@ export const setupClassicScaleDataListener = async (
           }
         }
       }
-    } else if (serialBuffer.length >= 6) {
+    } else if (serialBuffer.length >= 2) {
       const weight = parseSerialWeightData(serialBuffer);
       if (weight !== null) {
         console.log(`⚖️ [BT][scale] Parsed valid weight from raw buffer: ${weight} kg`);

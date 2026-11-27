@@ -396,8 +396,9 @@ export const SessionSelector = ({
     const hour = toHour(time);
     if (hour === null) return 'N/A';
     
-    const ampm = hour >= 12 ? 'PM' : 'AM';
-    const hour12 = hour % 12 || 12;
+    const norm = hour % 24;
+    const ampm = (hour >= 12 && hour < 24) ? 'PM' : 'AM';
+    const hour12 = norm % 12 || 12;
     return `${hour12}:00 ${ampm}`;
   };
 

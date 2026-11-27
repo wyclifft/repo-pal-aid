@@ -239,6 +239,8 @@ async function processTransactionsQueue() {
       await connection.execute(`UPDATE transactions SET sms_status = 0 WHERE sms_status = 5`);
     }
 
+
+
     // Probe any societies currently in cooldown to check if WAF block was lifted or account recharged
     const cooldownCcodes = Object.keys(lowCreditCooldowns);
     for (const ccode of cooldownCcodes) {
@@ -252,17 +254,47 @@ async function processTransactionsQueue() {
 
     let pendingTransactions = [];
     try {
-      let query = `SELECT * FROM transactions WHERE sms_status = 0`;
+      // Non-blocking stabilization: group pending transactions by upload reference / transaction reference.
+      // A batch is ready when no new sister items have arrived in the last 2 minutes (or max 3 mins ceiling).
+      let query = `
+        SELECT
+          ccode,
+          memberno,
+          COALESCE(NULLIF(TRIM(Uploadrefno),''), NULLIF(TRIM(uploadrefno),''), transrefno) AS batchRef,
+          COUNT(*) AS itemCount,
+          MIN(created_at) AS first_item_time,
+          MAX(created_at) AS last_item_time,
+          MIN(ID) AS min_id
+        FROM transactions
+        WHERE sms_status = 0
+      `;
       const params = [];
       if (activeCooldownCcodes.length > 0) {
         query += ` AND ccode NOT IN (${activeCooldownCcodes.map(() => '?').join(',')})`;
         params.push(...activeCooldownCcodes);
       }
-      query += ` AND (created_at IS NULL OR created_at <= NOW() - INTERVAL 7 SECOND) ORDER BY ID ASC LIMIT ?`;
+      query += `
+        GROUP BY ccode, memberno, batchRef
+        HAVING
+          COALESCE(MAX(created_at), NOW()) <= NOW() - INTERVAL 2 MINUTE
+        ORDER BY MIN(ID) ASC LIMIT ?
+      `;
       params.push(BATCH_SIZE);
 
-      const [rows] = await connection.execute(query, params);
-      pendingTransactions = rows;
+      const [groupRows] = await connection.execute(query, params);
+
+      if (groupRows.length > 0) {
+        for (const group of groupRows) {
+          const { ccode, memberno, batchRef } = group;
+          if (batchRef) {
+            const [txRows] = await connection.execute(
+              `SELECT * FROM transactions WHERE ccode = ? AND memberno = ? AND (Uploadrefno = ? OR uploadrefno = ? OR transrefno = ?) AND sms_status = 0`,
+              [ccode, memberno, batchRef, batchRef, batchRef]
+            );
+            pendingTransactions.push(...txRows);
+          }
+        }
+      }
     } catch (e) {
       let query = `SELECT * FROM transactions WHERE sms_status = 0`;
       const params = [];
@@ -318,12 +350,12 @@ async function processTransactionsQueue() {
       let msgOutId = null;
 
       try {
-        // Step 1: Initial Atomic Lock for matching batch records
+        // Step 1: Initial Atomic Lock for matching batch records (Zero blocking delay)
         if (uploadRef) {
           [lockResult] = await connection.execute(
             `UPDATE transactions SET sms_status = 5
-             WHERE ccode = ? AND memberno = ? AND Uploadrefno = ? AND sms_status = 0`,
-            [ccode, memberno, uploadRef]
+             WHERE ccode = ? AND memberno = ? AND (Uploadrefno = ? OR uploadrefno = ?) AND sms_status = 0`,
+            [ccode, memberno, uploadRef, uploadRef]
           );
         } else if (transRef) {
           [lockResult] = await connection.execute(
@@ -342,31 +374,11 @@ async function processTransactionsQueue() {
           continue;
         }
 
-        // Step 2: Extended batch stabilization pause (7 seconds) to allow in-flight sister items from a multi-item sync upload to finish inserting into MySQL
-        if (uploadRef || transRef) {
-          await new Promise(resolve => setTimeout(resolve, 7000));
-
-          // Re-claim any additional sister records that arrived during the pause
-          if (uploadRef) {
-            await connection.execute(
-              `UPDATE transactions SET sms_status = 5
-               WHERE ccode = ? AND memberno = ? AND Uploadrefno = ? AND sms_status = 0`,
-              [ccode, memberno, uploadRef]
-            );
-          } else if (transRef) {
-            await connection.execute(
-              `UPDATE transactions SET sms_status = 5
-               WHERE ccode = ? AND memberno = ? AND transrefno = ? AND sms_status = 0`,
-              [ccode, memberno, transRef]
-            );
-          }
-        }
-
         // Fetch all transaction rows in this locked group
         if (uploadRef) {
           const [rows] = await connection.execute(
-            `SELECT * FROM transactions WHERE ccode = ? AND memberno = ? AND Uploadrefno = ? AND sms_status = 5`,
-            [ccode, memberno, uploadRef]
+            `SELECT * FROM transactions WHERE ccode = ? AND memberno = ? AND (Uploadrefno = ? OR uploadrefno = ?) AND sms_status = 5`,
+            [ccode, memberno, uploadRef, uploadRef]
           );
           groupTxs = rows;
         } else if (transRef) {
@@ -393,6 +405,24 @@ async function processTransactionsQueue() {
         const primaryTx = groupTxs[0];
         const { transdate, transtime, route, clerk } = primaryTx;
         const groupRefNumber = uploadRef || transRef || `TRN-${primaryTx.ID}`;
+        // Use clean uploadRef as Msgno so all items sharing the same uploadrefno consolidate into one SMS
+        const msgOutRefNumber = uploadRef
+          ? uploadRef
+          : (transRef || `TRN-${primaryTx.ID}`);
+
+        // Early exit: If SMS was already sent for this Msgno, instantly absorb any late-arriving sister items as sent
+        const [earlyExistingMsgRows] = await connection.execute(
+          `SELECT RowID, MsgSent FROM MsgOut WHERE ccode = ? AND Msgno = ? LIMIT 1`,
+          [ccode, msgOutRefNumber]
+        );
+
+        if (earlyExistingMsgRows.length > 0 && earlyExistingMsgRows[0].MsgSent === 1) {
+          await connection.execute(
+            `UPDATE transactions SET sms_status = 1 WHERE ID IN (${groupIDs.map(() => '?').join(',')})`,
+            groupIDs
+          );
+          continue;
+        }
 
         // 1. Validate ccode registration and active credentials in MsgConfig (Strict per-society credentials)
         const [configs] = await connection.execute(
@@ -706,13 +736,13 @@ async function processTransactionsQueue() {
 
         const [existingMsgRows] = await connection.execute(
           `SELECT RowID, MsgSent FROM MsgOut WHERE ccode = ? AND Msgno = ? LIMIT 1`,
-          [ccode, refNumber]
+          [ccode, msgOutRefNumber]
         );
 
         if (existingMsgRows.length > 0) {
           if (existingMsgRows[0].MsgSent === 1) {
             // Already sent successfully! Block duplicate send completely.
-            console.warn(`[SMS Worker] 🛡️ Duplicate blocked: SMS for Msgno ${refNumber} was already sent successfully.`);
+            console.warn(`[SMS Worker] 🛡️ Duplicate blocked: SMS for Msgno ${msgOutRefNumber} was already sent successfully.`);
             await connection.execute(
               `UPDATE transactions SET sms_status = 1 WHERE ID IN (${groupIDs.map(() => '?').join(',')})`,
               groupIDs
@@ -731,7 +761,7 @@ async function processTransactionsQueue() {
           const [msgOutInsert] = await connection.execute(
             `INSERT INTO MsgOut (Msgno, mcode, ccode, MobileNo, MsgInfo, Tdate, MsgLength, MsgCount, MsgCost, MsgSent, refno)
              VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, NULL, 0, ?)`,
-            [refNumber, memberno, ccode, recipientMobile, messageText, msgLength, calcMsgCount, uniqueTempRef]
+            [msgOutRefNumber, memberno, ccode, recipientMobile, messageText, msgLength, calcMsgCount, uniqueTempRef]
           );
 
           msgOutId = msgOutInsert.insertId;
@@ -842,7 +872,7 @@ async function processTransactionsQueue() {
           const errStr = typeof errData === 'string' ? errData : JSON.stringify(errData || '');
           const lowCredit = isLowCreditError(httpStatus, errData);
           const isWaf = httpStatus === 403 || reyanTechClient.isWafBlockHtml(errStr);
-          const isAlreadyDelivered409 = httpStatus === 409 && /already\s*(?:have\s*been\s*)?(?:delivered|sent|processed|used)|reference\s*has\s*already\s*been\s*used/i.test(errStr);
+          const isAlreadyDelivered409 = httpStatus === 409 && /already\s*(?:have\s*been\s*)?(?:delivered|sent|processed|used)|reference\s*has\s*already\s*been\s*used|still\s*being\s*processed/i.test(errStr);
           const isTransient = isTransientError(httpStatus, errData);
           const targetStatus = isTransient ? 0 : 3;
           const msgSentStatus = isTransient ? 0 : 3;

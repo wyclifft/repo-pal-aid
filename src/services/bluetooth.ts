@@ -1,6 +1,6 @@
 import { type Farmer } from '@/lib/supabase';
 import { resolveMemberName } from '@/utils/farmerUtils';
-import { formatWeight, roundWeight } from '@/utils/weightUtils';
+import { formatWeight, roundWeight, isTwoDecimalScale, getZeroThreshold } from '@/utils/weightUtils';
 import { isBuyProduce, isSellProduce, isStore, isAI, getTransTypeLabel } from '@/utils/transtypeUtils';
 import { format24HourTime } from '@/components/DeviceZReportReceipt';
 import { BleClient, BleDevice, numberToUUID } from '@capacitor-community/bluetooth-le';
@@ -436,8 +436,8 @@ export const parseScaleWeightText = (text: string): number | null => {
   // Check if string still contains non-numeric corrupted characters
   const hasCorruptedChars = /[^\w\s\.\,\+\-\:\=\;\/]/i.test(cleanText);
 
-  // Support frame delimiters (=, \r, \n, STX, ETX, ;, \s{2,}, or lookahead headers ST/US/OL/QT/GS/NT/GW/NW) - extract the latest frame from right to left
-  const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03;]|\s{2,}|(?=(?:ST|US|OL|QT|GS|NT|GW|NW),)/i;
+  // Support frame delimiters (=, \r, \n, STX, ETX, NUL, ;, or lookahead headers ST/US/OL/QT/GS/NT/GW/NW/WW/GROSS/NET) - extract the latest frame from right to left
+  const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]|(?=(?:ST|US|OL|QT|GS|NT|GW|NW|WW|GROSS|NET)\b)/i;
   if (FRAME_DELIMITER_REGEX.test(cleanText)) {
     const parts = cleanText.split(FRAME_DELIMITER_REGEX).map(p => p.trim()).filter(Boolean);
     if (parts.length > 1) {
@@ -524,7 +524,8 @@ export const parseScaleWeightText = (text: string): number | null => {
     else if (unit === 'oz') weight = weight * 0.0283495;
 
     if (!isNaN(weight) && weight >= -50 && weight < 1000) {
-      if (weight >= 0 && weight < 0.1) return 0;
+      const minZero = isTwoDecimalScale() ? 0.02 : 0.1;
+      if (weight >= 0 && weight < minZero) return 0;
       return weight;
     }
   }
@@ -547,7 +548,8 @@ export const parseScaleWeightText = (text: string): number | null => {
     if (isNegative) weight = -weight;
 
     if (!isNaN(weight) && weight >= -50 && weight < 1000) {
-      if (weight >= 0 && weight < 0.1) return 0;
+      const minZero = isTwoDecimalScale() ? 0.02 : 0.1;
+      if (weight >= 0 && weight < minZero) return 0;
       return weight;
     }
   }
@@ -562,7 +564,8 @@ export const parseScaleWeightText = (text: string): number | null => {
       if (isNeg) weight = -weight;
 
       if (!isNaN(weight) && weight >= -50 && weight < 1000) {
-        if (weight >= 0 && weight < 0.1) return 0;
+        const minZero = isTwoDecimalScale() ? 0.02 : 0.1;
+        if (weight >= 0 && weight < minZero) return 0;
         return weight;
       }
     }
@@ -743,10 +746,11 @@ export const broadcastScaleWeightUpdate = (weight: number, scaleType: ScaleType)
 
   // Immediate bypass conditions:
   // 1. Initial broadcast (lastBroadcastTime === 0)
-  // 2. Return-to-zero transition (weight drops from > 0.2 kg to <= 0.2 kg)
+  // 2. Return-to-zero transition (weight drops to <= zeroThreshold)
   // 3. Weight value change (>= 0.01 kg)
   // 4. Elapsed time >= 50ms
-  const isReturnToZero = weight <= 0.2 && (lastBroadcastWeight === null || lastBroadcastWeight > 0.2);
+  const zeroThresh = getZeroThreshold();
+  const isReturnToZero = weight <= zeroThresh && (lastBroadcastWeight === null || lastBroadcastWeight > zeroThresh);
   const isStepChange = lastBroadcastWeight !== null && Math.abs(weight - lastBroadcastWeight) >= 0.01;
 
   if (lastBroadcastTime === 0 || isReturnToZero || isStepChange || timeSinceLast >= 50) {
@@ -786,16 +790,16 @@ export const processBleIncomingStream = (
 
   const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03;]/;
 
-  // If stream buffer contains frame delimiters (\r, \n, =, STX, ETX, ;), split and process complete lines
+  // If stream buffer contains frame delimiters (\r, \n, =, STX, ETX, ;), split and process lines
   if (FRAME_DELIMITER_REGEX.test(bleStreamBuffer)) {
     const lines = bleStreamBuffer.split(/[\r\n=\x02\x03;]+/);
+    let pendingTail = '';
+
     if (!FRAME_DELIMITER_REGEX.test(text.slice(-1))) {
-      bleStreamBuffer = lines.pop() || '';
-    } else {
-      bleStreamBuffer = '';
+      pendingTail = lines.pop() || '';
     }
 
-    // v2.12.99: Process stream buffer and extract ONLY the LATEST valid weight frame in the batch.
+    // Process stream buffer and extract LATEST valid weight frame in the batch
     let latestParsed: number | null = null;
     for (const line of lines) {
       const cleanLine = line.trim();
@@ -813,25 +817,44 @@ export const processBleIncomingStream = (
       }
     }
 
-    if (latestParsed !== null) {
-      onParsed(latestParsed);
-    }
-  } else {
-    // If no newline present yet, check if buffer ends with an explicit unit (e.g. "kg", "g", "lb", "oz")
-    // or is a Tuya binary packet. Do NOT prematurely parse incomplete split frames like "ST,GS,+0000".
-    const hasUnitAtEnd = /(?:kg|g|lb|oz)\s*$/i.test(bleStreamBuffer);
-    if (isTuyaDevice || hasUnitAtEnd) {
-      let parsed: number | null = null;
+    // CRITICAL FIX: Check if pendingTail itself is already a complete parseable weight!
+    // (e.g. for leading '=' delimiter scales like "= 00003.4" where text.slice(-1) is '4')
+    if (pendingTail.trim()) {
+      const cleanTail = pendingTail.trim();
+      let tailParsed: number | null = null;
       if (isTuyaDevice) {
-        parsed = parseTuyaWeight(rawBytes, bleStreamBuffer);
+        tailParsed = parseTuyaWeight(rawBytes, cleanTail);
       } else {
-        parsed = parseDRSeriesWeight(rawBytes, bleStreamBuffer);
+        tailParsed = parseDRSeriesWeight(rawBytes, cleanTail);
       }
 
-      if (parsed !== null && !isNaN(parsed) && parsed >= -50 && parsed < 1000) {
-        bleStreamBuffer = '';
-        onParsed(parsed);
+      if (tailParsed !== null && !isNaN(tailParsed) && tailParsed >= -50 && tailParsed < 1000) {
+        latestParsed = tailParsed;
+        pendingTail = ''; // Clear pendingTail so it doesn't get trapped or duplicated
       }
+    }
+
+    bleStreamBuffer = pendingTail;
+
+    if (latestParsed !== null) {
+      onParsed(latestParsed);
+      return;
+    }
+  }
+
+  // Fallback: Check if bleStreamBuffer as a whole forms a valid parseable weight
+  const cleanBuffer = bleStreamBuffer.trim();
+  if (cleanBuffer) {
+    let parsed: number | null = null;
+    if (isTuyaDevice) {
+      parsed = parseTuyaWeight(rawBytes, cleanBuffer);
+    } else {
+      parsed = parseDRSeriesWeight(rawBytes, cleanBuffer);
+    }
+
+    if (parsed !== null && !isNaN(parsed) && parsed >= -50 && parsed < 1000) {
+      bleStreamBuffer = '';
+      onParsed(parsed);
     }
   }
 };
@@ -2330,7 +2353,8 @@ export const printReceipt = async (data: {
   showProductName?: boolean;
 }): Promise<{ success: boolean; error?: string }> => {
   const companyName = data.companyName || 'DAIRY COLLECTION';
-  const totalWeight = roundWeight(data.collections.reduce((sum, col) => sum + (Number(col.weight) || 0), 0), 3);
+  const precision = isTwoDecimalScale() ? 2 : 1;
+  const totalWeight = roundWeight(data.collections.reduce((sum, col) => sum + roundWeight(Number(col.weight) || 0, precision), 0), precision);
   
   const dateObj = data.collectionDate || new Date();
   const formattedDate = dateObj.toLocaleDateString('en-CA');
@@ -2849,7 +2873,7 @@ export const printZReport = async (data: {
       receipt += `== ${typeGroup.typeLabel} ==\n`;
 
       if (showMoney) {
-        receipt += `${padL('MNO',7)} ${padL('REF',5)} ${padR('QTY',4)} ${padR('KSh',7)} ${padR('TIME',5)}\n`;
+        receipt += `${padL('MNO',6)} ${padL('REF',8)} ${padR('QTY',3)} ${padR('KSh',6)} ${padR('TIME',5)}\n`;
       } else {
         receipt += `${padL('MNO',9)} ${padL('REF',6)} ${padR('AMOUNT',8)} ${padR('TIME',6)}\n`;
       }
@@ -2878,23 +2902,22 @@ export const printZReport = async (data: {
         prevProductCode = currentProduct;
 
         const fullRef = String(tx.transrefno || tx.refno || '').trim();
-        const shortRef = tx.refno || (fullRef.length >= 5 ? fullRef.slice(-5) : fullRef);
-        const displayRef = shortRef.slice(-5);
+        const displayRef = fullRef.length >= 8 ? fullRef.slice(-8) : fullRef;
         const time = format24HourTime(tx);
 
         if (showMoney) {
           const rawQty = Number(tx.weight || 0);
           const qtyStr = formatWeight(rawQty);
           sellAiItemCount += rawQty; // Accumulate raw value for accurate total
-          const mno = padL(tx.farmer_id || '', 7);
-          const ref = padL(shortRef, 6);
-          const qty = padR(qtyStr, 5);
-          const ksh = padR(Number(tx.amount || 0).toFixed(0), 7);
+          const mno = padL(tx.farmer_id || '', 6);
+          const ref = padL(displayRef, 8);
+          const qty = padR(qtyStr, 3);
+          const ksh = padR(Number(tx.amount || 0).toFixed(0), 6);
           const tim = padR(time, 5);
           receipt += `${mno} ${ref} ${qty} ${ksh} ${tim}\n`;
         } else {
           const mno = padL(tx.farmer_id || '', 9);
-          const ref = padL(shortRef, 6);
+          const ref = padL(displayRef, 6);
           const qty = padR(formatWeight(tx.weight), 8);
           const tim = padR(time, 6);
           receipt += `${mno} ${ref} ${qty} ${tim}\n`;

@@ -79,6 +79,7 @@ class BluetoothClassicPlugin : Plugin() {
     )
     private val pluginConnectMutex = Mutex()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val pluginConnectingRoles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override fun load() {
         try {
@@ -232,19 +233,40 @@ class BluetoothClassicPlugin : Plugin() {
             return
         }
 
+        val existing = connections[role]
+        if (existing?.socket?.isConnected == true && existing.device?.address == address) {
+            Log.d(TAG, "[BT][$role] Already connected to $address — skipping duplicate connect")
+            val result = JSObject()
+            result.put("connected", true)
+            result.put("name", existing.device?.name ?: "Unknown")
+            result.put("address", address)
+            result.put("role", role)
+            call.resolve(result)
+            return
+        }
+
+        if (!pluginConnectingRoles.add(role)) {
+            Log.w(TAG, "[BT][$role] Connection attempt already in progress for $role — ignoring concurrent duplicate request")
+            call.reject("Connection attempt already in progress")
+            return
+        }
+
         val adapter = bluetoothAdapter ?: BluetoothAdapter.getDefaultAdapter()
         bluetoothAdapter = adapter
         if (adapter == null) {
+            pluginConnectingRoles.remove(role)
             call.reject("Bluetooth adapter unavailable")
             return
         }
 
         if (!adapter.isEnabled) {
+            pluginConnectingRoles.remove(role)
             call.reject("Bluetooth is disabled")
             return
         }
 
         if (!hasBluetoothPermissions()) {
+            pluginConnectingRoles.remove(role)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 requestPermissionForAliases(arrayOf("bluetoothConnect", "bluetoothScan"), call, if (insecure) "connectInsecureCallback" else "connectCallback")
             } else {
@@ -319,6 +341,8 @@ class BluetoothClassicPlugin : Plugin() {
                 withContext(Dispatchers.Main) {
                     call.reject("Invalid Bluetooth address: $address")
                 }
+            } finally {
+                pluginConnectingRoles.remove(role)
             }
         }
     }
@@ -381,9 +405,9 @@ class BluetoothClassicPlugin : Plugin() {
             try { first.close() } catch (_: IOException) {}
 
             val msg = firstError.message ?: ""
-            // Fail fast if remote device is completely unreachable / turned off to prevent multi-tier timeout locks
-            if (msg.contains("socket might closed or timeout", ignoreCase = true) || msg.contains("Connection refused", ignoreCase = true)) {
-                Log.w(TAG, "[BT] Primary connect failed due to device offline/unreachable (${firstError.message}); skipping secondary fallbacks")
+            // Fail fast only if remote device explicitly refuses connection; allow SDP timeout ("socket might closed or timeout") to try fallbacks (critical for HC-06 / scales)
+            if (msg.contains("Connection refused", ignoreCase = true)) {
+                Log.w(TAG, "[BT] Primary connect failed due to connection refused (${firstError.message}); skipping secondary fallbacks")
                 throw firstError
             }
 

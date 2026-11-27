@@ -1,5 +1,5 @@
-// ============= NATIVE-LIKE PWA SERVICE WORKER v33 =============
-const CACHE_VERSION = 'v72';
+// ============= NATIVE-LIKE PWA SERVICE WORKER v34 =============
+const CACHE_VERSION = 'v74';
 const CACHE_NAMES = {
   STATIC: `milk-collection-static-${CACHE_VERSION}`,
   DYNAMIC: `milk-collection-dynamic-${CACHE_VERSION}`,

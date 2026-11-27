@@ -23,8 +23,8 @@ android {
         applicationId "app.delicoop101"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 259
-        versionName "2.12.108"
+        versionCode 260
+        versionName "2.12.109"
 
         multiDexEnabled true
 
@@ -53,6 +53,14 @@ android {
             dimension "mode"
             ndk {
                 abiFilters "armeabi-v7a"
+            }
+            packaging {
+                jniLibs {
+                    excludes += [
+                            "**/x86/**",
+                            "**/x86_64/**"
+                    ]
+                }
             }
         }
         phone {

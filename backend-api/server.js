@@ -2021,8 +2021,8 @@ const handleRequest = async (req, res) => {
           `INSERT INTO transactions (
             transrefno, memberno, icode, weight, sprice, amount,
             Transdate, Transtime, Transtype, ccode, deviceserial, clerk,
-            session, route, entry_type
-          ) VALUES (?, ?, ?, ?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?, ?)`,
+            session, route, entry_type, Synced
+          ) VALUES (?, ?, ?, ?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
           [
             placeholderRefNo,
             'BATCH_RESERVATION',
@@ -2311,8 +2311,8 @@ const handleRequest = async (req, res) => {
               `INSERT INTO transactions
                 (transrefno, Uploadrefno, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
                  transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice,
-                 amount, icode, CAN, time, capType, entry_type, deliveredby, milk_session_id)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, ?, ?, ?, 0, ?, ?, ?)`,
+                 amount, icode, CAN, time, capType, entry_type, deliveredby, milk_session_id, Synced)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, ?, ?, ?, 0, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
               [
                 toCleanString(attemptTransrefno),
                 finalUploadRef,
@@ -3114,7 +3114,6 @@ const handleRequest = async (req, res) => {
           farmer_id: c.farmer_id,
           weight: parseFloat(c.weight || 0),
           time: timeStr,
-          transtime: c.transtime || '',
           session: c.session,
           season_code: c.season_code || '',
           milk_session_id: c.milk_session_id || '',
@@ -3467,8 +3466,8 @@ if (path === '/api/sales' && method === 'POST') {
             (transrefno, Uploadrefno, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
              transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice, 
              amount, icode, CAN, time, capType, milk_session_id, photo_filename, photo_directory,
-             cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat, Synced)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
           [
             toCleanString(transrefno),
             toCleanString(uploadrefno),
@@ -3764,8 +3763,8 @@ if (path === '/api/sales' && method === 'POST') {
                 (transrefno, Uploadrefno, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
                  transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice, 
                  amount, icode, CAN, time, capType, milk_session_id, photo_filename, photo_directory,
-                 cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat, Synced)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
               [
                 toCleanString(transrefno),
                 toCleanString(uploadrefno),

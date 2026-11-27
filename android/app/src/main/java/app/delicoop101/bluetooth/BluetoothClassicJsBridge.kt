@@ -113,19 +113,38 @@ class BluetoothClassicJsBridge(
         JSONObject().put("devices", devicesArray).put("fallback", true)
     }
 
+    private val connectingRoles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     @JavascriptInterface
     fun connect(payload: String?): String = safeJson {
         scope.launch {
-            try {
-                val options = JSONObject(payload ?: "{}")
-                val address = options.optString("address").trim()
-                val role = normalizeRole(options.optString("role", "scale"))
-                val insecureRequested = options.optBoolean("insecure", false)
+            val options = JSONObject(payload ?: "{}")
+            val address = options.optString("address").trim()
+            val role = normalizeRole(options.optString("role", "scale"))
+            val insecureRequested = options.optBoolean("insecure", false)
 
-                if (address.isEmpty()) {
-                    reportConnectError(role, "Device address is required")
-                    return@launch
-                }
+            if (address.isEmpty()) {
+                reportConnectError(role, "Device address is required")
+                return@launch
+            }
+
+            val existing = connections[role]
+            if (existing?.socket?.isConnected == true && existing.device?.address == address) {
+                Log.d(TAG, "[BT][JS][$role] Already connected to $address — skipping duplicate connect request")
+                emit("BluetoothClassic:connectionStateChanged", JSONObject()
+                    .put("connected", true)
+                    .put("role", role)
+                    .put("address", address)
+                    .put("name", existing.device?.name ?: "Unknown"))
+                return@launch
+            }
+
+            if (!connectingRoles.add(role)) {
+                Log.w(TAG, "[BT][JS][$role] Connection attempt already in progress for $role — ignoring concurrent duplicate request")
+                return@launch
+            }
+
+            try {
                 if (!hasBluetoothPermissions()) {
                     reportConnectError(role, "Bluetooth permissions not granted")
                     return@launch
@@ -162,10 +181,11 @@ class BluetoothClassicJsBridge(
 
                 Log.d(TAG, "[BT][JS][$role] Connected successfully to ${device.name ?: "Unknown"}")
             } catch (t: Throwable) {
-                val role = try { JSONObject(payload ?: "{}").optString("role", "scale") } catch (e: Exception) { "scale" }
                 val msg = t.message ?: t.javaClass.simpleName
                 Log.e(TAG, "[BT][JS][$role] Async connect failed: $msg", t)
                 reportConnectError(role, msg)
+            } finally {
+                connectingRoles.remove(role)
             }
         }
 
@@ -260,13 +280,14 @@ class BluetoothClassicJsBridge(
             try { first.close() } catch (_: IOException) {}
 
             val msg = firstError.message ?: ""
-            // Fail fast if remote device is completely unreachable / turned off to prevent multi-tier timeout locks
-            if (msg.contains("socket might closed or timeout", ignoreCase = true) || msg.contains("Connection refused", ignoreCase = true)) {
-                Log.w(TAG, "[BT][JS] Primary connect failed due to device offline/unreachable (${firstError.message}); skipping secondary fallbacks")
+            // Fail fast only if remote device explicitly refuses connection; allow SDP timeout ("socket might closed or timeout") to try fallbacks (critical for HC-06 / scales)
+            if (msg.contains("Connection refused", ignoreCase = true)) {
+                Log.w(TAG, "[BT][JS] Primary connect failed due to connection refused (${firstError.message}); skipping secondary fallbacks")
                 throw firstError
             }
 
             Log.w(TAG, "[BT][JS] Secure connect failed (${firstError.message}), trying insecure fallback...")
+            delay(300)
             val fallback = try {
                 device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
             } catch (e: Throwable) { null }
@@ -278,6 +299,7 @@ class BluetoothClassicJsBridge(
                 } catch (fallbackError: IOException) {
                     try { fallback.close() } catch (_: IOException) {}
                     Log.w(TAG, "[BT][JS] Insecure connect failed (${fallbackError.message}), trying reflection port 1 fallback...")
+                    delay(300)
                 }
             }
 

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { formatWeight, roundWeight } from '@/utils/weightUtils';
+import { formatWeight, roundWeight, isTwoDecimalScale } from '@/utils/weightUtils';
 import {
   type ScaleType, 
   type ConnectionType,
@@ -68,7 +68,8 @@ export const WeightInput = ({ weight, onWeightChange, currentUserRole, onEntryTy
     const recentReadings = readings.slice(-STABLE_READING_COUNT);
     const min = Math.min(...recentReadings);
     const max = Math.max(...recentReadings);
-    return (max - min) <= STABLE_READING_THRESHOLD && min > 0;
+    const stepThresh = isTwoDecimalScale() ? 0.02 : STABLE_READING_THRESHOLD;
+    return (max - min) <= stepThresh && min > 0;
   }, []);
 
   // Handle weight reading from scale (BLE or Classic)
@@ -78,14 +79,14 @@ export const WeightInput = ({ weight, onWeightChange, currentUserRole, onEntryTy
     if (type) setScaleType(type);
     
     if (requireStableReading && newWeight > 0) {
-      // Quantize to display precision (1 decimal place / 0.1 kg) for stability check.
-      // Scales often send unrounded high-precision floats over Bluetooth (e.g. 2.61, 2.58, 2.63)
-      // while displaying 2.6 on their screen. Quantizing ensures stability matches the physical display.
-      const quantizedWeight = Math.round(newWeight * 10) / 10;
+      // Quantize using strict direct truncation (roundWeight) rather than Math.round.
+      // E.g., 1.35 is strictly truncated to 1.3 (not rounded up to 1.4).
+      const quantizedWeight = roundWeight(newWeight, 1);
+      const stepThresh = isTwoDecimalScale() ? 0.02 : STABLE_READING_THRESHOLD;
 
-      // Detect step changes (>= 50g) and flush previous readings immediately
+      // Detect step changes and flush previous readings immediately
       const lastReading = stableReadingsRef.current.length > 0 ? stableReadingsRef.current[stableReadingsRef.current.length - 1] : null;
-      if (lastReading !== null && Math.abs(quantizedWeight - lastReading) >= STABLE_READING_THRESHOLD) {
+      if (lastReading !== null && Math.abs(quantizedWeight - lastReading) >= stepThresh) {
         stableReadingsRef.current = [quantizedWeight];
       } else {
         stableReadingsRef.current.push(quantizedWeight);
