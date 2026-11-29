@@ -79,15 +79,22 @@ export const OfflineIndicator = () => {
       }
     };
 
+    const handleItemSyncedRealtime = (e: CustomEvent<{ count?: number }>) => {
+      const dec = e.detail?.count || 1;
+      setPendingCount(prev => Math.max(0, prev - dec));
+    };
+
     window.addEventListener('syncStart', handleSyncStart);
     window.addEventListener('syncComplete', handleSyncEnd);
     window.addEventListener('backgroundSync', handleSyncEnd);
+    window.addEventListener('itemSyncedRealtime', handleItemSyncedRealtime as EventListener);
     window.addEventListener('serverStatusChange', handleServerStatusChange as EventListener);
 
     return () => {
       window.removeEventListener('syncStart', handleSyncStart);
       window.removeEventListener('syncComplete', handleSyncEnd);
       window.removeEventListener('backgroundSync', handleSyncEnd);
+      window.removeEventListener('itemSyncedRealtime', handleItemSyncedRealtime as EventListener);
       window.removeEventListener('serverStatusChange', handleServerStatusChange as EventListener);
     };
   }, [serverStatus]);

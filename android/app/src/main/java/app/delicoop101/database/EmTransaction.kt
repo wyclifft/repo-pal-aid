@@ -36,5 +36,6 @@ data class EmTransaction(
     @ColumnInfo(name = "time") val time: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "c_route") val cRoute: String = "",
     @ColumnInfo(name = "capType") val capType: Int = 1,
-    @ColumnInfo(name = "onlineMode") val onlineMode: Int = 0
+    @ColumnInfo(name = "onlineMode") val onlineMode: Int = 0,
+    @ColumnInfo(name = "upload_batch_total") val uploadBatchTotal: Int = 0
 )

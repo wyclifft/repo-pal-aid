@@ -30,7 +30,7 @@ object DatabaseLogger {
     private const val MAX_LOG_COUNT = 10000
     private const val MAX_LOG_AGE_DAYS = 7L
     
-    private var database: DelicoopDatabase? = null
+    private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initialized = AtomicBoolean(false)
     
@@ -43,12 +43,12 @@ object DatabaseLogger {
      * Must be called after database is initialized.
      */
     fun initialize(context: Context) {
+        appContext = context.applicationContext
+        
         if (!initialized.compareAndSet(false, true)) {
             Log.d(TAG, "[LOGGER] Already initialized")
             return
         }
-        
-        database = DelicoopDatabase.getInstance(context)
         
         // Start the periodic flusher
         startPeriodicFlush()
@@ -144,6 +144,7 @@ object DatabaseLogger {
      * Write pending logs to database, thread-safely draining the buffer.
      */
     private suspend fun writePendingLogs() {
+        val ctx = appContext ?: return
         val logsToWrite: List<AppLog>
         mutex.withLock {
             if (pendingLogs.isEmpty()) return
@@ -152,7 +153,15 @@ object DatabaseLogger {
         }
         
         try {
-            database?.appLogDao()?.insertAll(logsToWrite)
+            val db = DelicoopDatabase.getInstance(ctx)
+            if (db.isOpen) {
+                db.appLogDao().insertAll(logsToWrite)
+            } else {
+                // Database connection is closing or closed; restore pending logs
+                mutex.withLock {
+                    pendingLogs.addAll(0, logsToWrite)
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "[LOGGER] Failed to write ${logsToWrite.size} logs: ${e.message}")
             // Re-add failed logs back to the buffer so they aren't lost
@@ -179,14 +188,21 @@ object DatabaseLogger {
     }
     
     private suspend fun performMaintenance() {
-        val dao = database?.appLogDao() ?: return
-        
-        val cutoffTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(MAX_LOG_AGE_DAYS)
-        val deletedByAge = dao.deleteOldLogs(cutoffTime)
-        val deletedByCount = dao.keepRecentLogs(MAX_LOG_COUNT)
-        
-        if (deletedByAge > 0 || deletedByCount > 0) {
-            Log.d(TAG, "[LOGGER] Maintenance: deleted $deletedByAge old, $deletedByCount excess logs")
+        val ctx = appContext ?: return
+        try {
+            val db = DelicoopDatabase.getInstance(ctx)
+            if (!db.isOpen) return
+            val dao = db.appLogDao()
+            
+            val cutoffTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(MAX_LOG_AGE_DAYS)
+            val deletedByAge = dao.deleteOldLogs(cutoffTime)
+            val deletedByCount = dao.keepRecentLogs(MAX_LOG_COUNT)
+            
+            if (deletedByAge > 0 || deletedByCount > 0) {
+                Log.d(TAG, "[LOGGER] Maintenance: deleted $deletedByAge old, $deletedByCount excess logs")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "[LOGGER] Maintenance error: ${e.message}")
         }
     }
 }

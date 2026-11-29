@@ -1580,10 +1580,22 @@ const Index = () => {
     const transdate = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
     const transtime = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
 
+    const sameFarmerBatchCaptures = capturedCollections.filter(c => {
+      const cDate = new Date(c.collection_date).toISOString().split('T')[0];
+      return (
+        c.farmer_id === cleanFarmerId &&
+        c.session === currentSessionType &&
+        cDate === todayStr
+      );
+    });
+    const batchTotal = sameFarmerBatchCaptures.length + 1;
+
     const captureData: MilkCollection = {
       reference_no: referenceNo,
       uploadrefno: uploadRefNo, // Type-specific ID for approval workflow
       Uploadrefno: uploadRefNo, // Explicit alias for DB
+      upload_batch_total: batchTotal,
+      uploadBatchTotal: batchTotal,
       farmer_id: cleanFarmerId,
       memberno: cleanFarmerId,
       memberNo: cleanFarmerId,
@@ -1638,8 +1650,16 @@ const Index = () => {
       console.log('⚖️ Weight:', captureData.weight, 'Kg');
     }
 
-    // Add to captured collections for display
-    setCapturedCollections(prev => [...prev, captureData]);
+    // Add to captured collections for display, updating batch total for all items sharing uploadrefno
+    setCapturedCollections(prev => {
+      const updated = prev.map(item => {
+        if (item.uploadrefno && item.uploadrefno === uploadRefNo) {
+          return { ...item, upload_batch_total: batchTotal, uploadBatchTotal: batchTotal };
+        }
+        return item;
+      });
+      return [...updated, captureData];
+    });
     
     // zeroOpt: After capture, set captureLocked=true
     // Next capture blocked until weight ≤0.2 kg (scale or manual)
@@ -1679,9 +1699,28 @@ const Index = () => {
 
     try {
       const deviceFingerprint = await generateDeviceFingerprint();
-      
+
+      // Ensure upload_batch_total is computed per uploadrefno batch
+      const uploadRefCounts: Record<string, number> = {};
+      capturedCollections.forEach(c => {
+        const ref = c.uploadrefno || c.reference_no || '';
+        if (ref) {
+          uploadRefCounts[ref] = (uploadRefCounts[ref] || 0) + 1;
+        }
+      });
+
+      const normalizedCollections = capturedCollections.map(c => {
+        const ref = c.uploadrefno || c.reference_no || '';
+        const total = uploadRefCounts[ref] || 1;
+        return {
+          ...c,
+          upload_batch_total: c.upload_batch_total || total,
+          uploadBatchTotal: c.uploadBatchTotal || total,
+        };
+      });
+
       // Pre-submit validation for multOpt=0 (instant check)
-      for (const capture of capturedCollections) {
+      for (const capture of normalizedCollections) {
         if (isSellProduce(capture.transtype, true)) continue;
 
         if (capture.multOpt === 0) {
@@ -1699,7 +1738,7 @@ const Index = () => {
 
       // 1. INSTANT LOCAL SAVE & RECEIPT PRODUCTION (0.1ms / < 1ms response)
       const printData = {
-        collections: [...capturedCollections],
+        collections: [...normalizedCollections],
         companyName,
         printCopies,
         routeLabel,
@@ -1853,9 +1892,11 @@ const Index = () => {
           const sessionToSend = String(capture.session || capture.season_code || '').trim() || 'AM';
           const referenceNo = capture.reference_no;
 
+          const batchTotalVal = capture.upload_batch_total || capture.uploadBatchTotal;
           const apiPromise = mysqlApi.milkCollection.create({
             reference_no: referenceNo,
             uploadrefno: capture.uploadrefno,
+            ...(batchTotalVal ? { upload_batch_total: batchTotalVal, uploadBatchTotal: batchTotalVal } : {}),
             farmer_id: capture.farmer_id.replace(/^#/, '').trim(),
             farmer_name: capture.farmer_name.trim(),
             route: capture.route.trim(),

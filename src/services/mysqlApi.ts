@@ -350,6 +350,8 @@ export interface MilkCollection {
   id?: number;
   reference_no?: string;      // → DB: transrefno
   uploadrefno?: string;       // → DB: Uploadrefno - Formatted reference (devcode + milkId)
+  upload_batch_total?: number; // → DB: UploadBatchTotal - Total records in batch
+  uploadBatchTotal?: number;  // → DB: UploadBatchTotal - Alias
   farmer_id: string;          // → DB: memberno
   farmer_name: string;        // → Not stored, derived from cm_members
   route: string;              // → DB: route (Dashboard selected collection center/route)
@@ -1011,6 +1013,8 @@ export interface Sale {
   sale_ref?: string;
   transrefno?: string;  // Frontend-generated reference (same format as Buy) → DB: transrefno
   uploadrefno?: string; // Frontend-generated type-specific ID → DB: Uploadrefno
+  upload_batch_total?: number; // → DB: UploadBatchTotal
+  uploadBatchTotal?: number;  // → DB: UploadBatchTotal
   transtype?: number;   // 1 = Buy, 2 = Sell, 5 = Store, 6 = AI → DB: Transtype
   Transtype?: number;   // → DB: Transtype (PascalCase alias)
   trans_type?: number;  // → DB: Transtype (snake_case alias)
@@ -1046,6 +1050,8 @@ export interface Sale {
 
 export interface BatchSaleRequest {
   uploadrefno: string;
+  upload_batch_total?: number; // → DB: UploadBatchTotal
+  uploadBatchTotal?: number;  // → DB: UploadBatchTotal
   transtype: number;
   Transtype?: number;
   trans_type?: number;

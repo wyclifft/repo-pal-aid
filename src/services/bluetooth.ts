@@ -2875,7 +2875,7 @@ export const printZReport = async (data: {
       if (showMoney) {
         receipt += `${padL('MNO',6)} ${padL('REF',8)} ${padR('QTY',3)} ${padR('KSh',6)} ${padR('TIME',5)}\n`;
       } else {
-        receipt += `${padL('MNO',9)} ${padL('REF',6)} ${padR('AMOUNT',8)} ${padR('TIME',6)}\n`;
+        receipt += `${padL('MNO',6)}  ${padL('REF',8)} ${padR('AMOUNT',8)}  ${padR('TIME',5)}\n`;
       }
       receipt += '-'.repeat(W) + '\n';
 
@@ -2916,11 +2916,11 @@ export const printZReport = async (data: {
           const tim = padR(time, 5);
           receipt += `${mno} ${ref} ${qty} ${ksh} ${tim}\n`;
         } else {
-          const mno = padL(tx.farmer_id || '', 9);
-          const ref = padL(displayRef, 6);
+          const mno = padL(tx.farmer_id || '', 6);
+          const ref = padL(displayRef, 8);
           const qty = padR(formatWeight(tx.weight), 8);
-          const tim = padR(time, 6);
-          receipt += `${mno} ${ref} ${qty} ${tim}\n`;
+          const tim = padR(time, 5);
+          receipt += `${mno}  ${ref} ${qty}  ${tim}\n`;
         }
 
         if (isAI(transtype) && ((tx as any).cow_name || (tx as any).cowname || (tx as any).bullname || (tx as any).bull_name || (tx as any).straw_no)) {

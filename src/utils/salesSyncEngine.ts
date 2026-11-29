@@ -30,7 +30,8 @@ let isSalesSyncActive = false;
 export const syncSalesFromDB = async (
   getUnsyncedSales: () => Promise<any[]>,
   deleteSale: (orderId: number) => Promise<void>,
-  abortCheck?: () => boolean
+  abortCheck?: () => boolean,
+  onItemSynced?: (count: number, salesList: SaleRecord[]) => void
 ): Promise<{ synced: number; failed: number }> => {
   if (isSalesSyncActive) {
     console.log('[SYNC-ENGINE] Sales sync already active in another thread, skipping');
@@ -198,6 +199,8 @@ export const syncSalesFromDB = async (
         const batchTt = Number(firstSale.transtype || (firstSale as any).Transtype || TRANSTYPE_STORE);
         const batchRequest: BatchSaleRequest = {
           uploadrefno,
+          upload_batch_total: batchSales.length,
+          uploadBatchTotal: batchSales.length,
           transtype: batchTt,
           Transtype: batchTt,
           trans_type: batchTt,
@@ -230,17 +233,26 @@ export const syncSalesFromDB = async (
           }),
         };
 
+        const notifyBatchSuccess = (salesList: SaleRecord[]) => {
+          onItemSynced?.(salesList.length, salesList);
+          window.dispatchEvent(new CustomEvent('itemSyncedRealtime', {
+            detail: { count: salesList.length, type: 'sale', salesList }
+          }));
+        };
+
         const result = await mysqlApi.sales.createBatch(batchRequest);
 
         if (result.success) {
           await cleanupBatchSales(batchSales);
           synced += batchSales.length;
+          notifyBatchSuccess(batchSales);
           console.log(`[SUCCESS] Synced batch ${uploadrefno} (${batchSales.length} items)`);
         } else {
           const errorMsg = (result.error || result.message || '').toLowerCase();
           if (errorMsg.includes('duplicate') || errorMsg.includes('already exists') || errorMsg.includes('already synced')) {
             await cleanupBatchSales(batchSales);
             synced += batchSales.length;
+            notifyBatchSuccess(batchSales);
             console.log(`[SKIP] Batch already synced (duplicate): ${uploadrefno}`);
           } else {
             failed += batchSales.length;
@@ -252,6 +264,10 @@ export const syncSalesFromDB = async (
         if (errorMsg.includes('duplicate') || errorMsg.includes('already exists') || errorMsg.includes('already synced')) {
           await cleanupBatchSales(batchSales);
           synced += batchSales.length;
+          onItemSynced?.(batchSales.length, batchSales);
+          window.dispatchEvent(new CustomEvent('itemSyncedRealtime', {
+            detail: { count: batchSales.length, type: 'sale', salesList: batchSales }
+          }));
         } else {
           failed += batchSales.length;
           console.error(`[ERROR] Batch sync exception for ${uploadrefno}:`, error);
@@ -305,6 +321,10 @@ export const syncSalesFromDB = async (
           transtype: aiTt,
           Transtype: aiTt,
           trans_type: aiTt,
+          ...((saleRecord.upload_batch_total || saleRecord.uploadBatchTotal) ? {
+            upload_batch_total: saleRecord.upload_batch_total || saleRecord.uploadBatchTotal,
+            uploadBatchTotal: saleRecord.upload_batch_total || saleRecord.uploadBatchTotal,
+          } : {}),
           ...(saleRecord.transdate && { transdate: saleRecord.transdate }),
           ...(saleRecord.transtime && { transtime: saleRecord.transtime }),
           ...(saleRecord.sale_date && !saleRecord.transdate && { transdate: saleRecord.sale_date.split('T')[0] }),
@@ -319,10 +339,19 @@ export const syncSalesFromDB = async (
           ...(saleRecord.other_details && { other_details: saleRecord.other_details }),
         };
 
+        const notifyAiSuccess = (sale: SaleRecord) => {
+          const sType = isAI(sale.transtype) ? 'ai' : 'sale';
+          onItemSynced?.(1, [sale]);
+          window.dispatchEvent(new CustomEvent('itemSyncedRealtime', {
+            detail: { count: 1, type: sType, salesList: [sale] }
+          }));
+        };
+
         const success = await mysqlApi.sales.create(cleanSale);
         if (success) {
           await cleanupBatchSales([saleRecord]);
           synced++;
+          notifyAiSuccess(saleRecord);
           console.log(`[SUCCESS] Synced AI ${saleRecord.transrefno || saleRecord.orderId}`);
         } else {
           failed++;
@@ -333,6 +362,7 @@ export const syncSalesFromDB = async (
         if (errorMsg.includes('duplicate') || errorMsg.includes('already exists') || errorMsg.includes('already synced')) {
           await cleanupBatchSales([saleRecord]);
           synced++;
+          notifyAiSuccess(saleRecord);
         } else {
           failed++;
           console.error(`[ERROR] AI sync exception for ${saleRecord.transrefno || saleRecord.orderId}:`, error);

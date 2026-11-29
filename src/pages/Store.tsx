@@ -185,7 +185,17 @@ const Store = () => {
   useEffect(() => {
     updatePendingSalesCount();
     const interval = setInterval(updatePendingSalesCount, 10000);
-    return () => clearInterval(interval);
+    const handleItemSynced = (e: CustomEvent<{ count?: number; type?: string }>) => {
+      if (e.detail?.type === 'sale') {
+        const dec = e.detail?.count || 1;
+        setPendingSalesCount(prev => Math.max(0, prev - dec));
+      }
+    };
+    window.addEventListener('itemSyncedRealtime', handleItemSynced as EventListener);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('itemSyncedRealtime', handleItemSynced as EventListener);
+    };
   }, [updatePendingSalesCount]);
 
   // v2.12.73: Fetch cumulative weight for the selected farmer and date
@@ -864,6 +874,8 @@ const Store = () => {
       // Build batch request - submit transaction immediately, photo uploads in background
       const batchRequest: BatchSaleRequest = {
         uploadrefno: refs.uploadrefno,
+        upload_batch_total: batchItems.length,
+        uploadBatchTotal: batchItems.length,
         transtype: TRANSTYPE_STORE, // Store transaction (5)
         Transtype: TRANSTYPE_STORE,
         trans_type: TRANSTYPE_STORE,
@@ -895,6 +907,8 @@ const Store = () => {
           const sale: Sale = {
             transrefno: item.transrefno,
             uploadrefno: refs.uploadrefno,
+            upload_batch_total: batchItems.length,
+            uploadBatchTotal: batchItems.length,
             transtype: TRANSTYPE_STORE,
             Transtype: TRANSTYPE_STORE,
             trans_type: TRANSTYPE_STORE,

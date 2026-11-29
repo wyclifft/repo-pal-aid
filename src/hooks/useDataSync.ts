@@ -188,6 +188,40 @@ export const useDataSync = () => {
   // Track in-flight syncs to prevent duplicate API calls for the same receipt
   const inFlightSyncsRef = useRef<Set<string>>(new Set());
 
+  // Helper to decrement pending state counters in real time as each individual record finishes syncing
+  const handleItemSyncedRealtime = useCallback((receipt: any) => {
+    if (!mountedRef.current) return;
+
+    const w = parseFloat(receipt.weight || receipt.liters || receipt.quantity || 0);
+    const weight = !isNaN(w) && w > 0 ? w : 0;
+
+    const sess = String(receipt.session || receipt.session_descript || '').trim().toUpperCase();
+    const isAm = sess === 'AM' || sess.includes('AM') || sess.includes('MORNING');
+    const isPm = sess === 'PM' || sess.includes('PM') || sess.includes('AFTERNOON') || sess.includes('EVENING');
+
+    setPendingCount(prev => Math.max(0, prev - 1));
+    setPendingMilkCount(prev => Math.max(0, prev - 1));
+
+    if (weight > 0) {
+      setPendingMilkKgs(prev => Math.max(0, Number((prev - weight).toFixed(2))));
+      if (isAm) {
+        setPendingMilkAmKgs(prev => Math.max(0, Number((prev - weight).toFixed(2))));
+      } else if (isPm) {
+        setPendingMilkPmKgs(prev => Math.max(0, Number((prev - weight).toFixed(2))));
+      }
+    }
+
+    window.dispatchEvent(new CustomEvent('itemSyncedRealtime', {
+      detail: { count: 1, type: 'milk', receipt }
+    }));
+  }, []);
+
+  const handleSalesSyncedRealtime = useCallback((count: number) => {
+    if (!mountedRef.current) return;
+    setPendingCount(prev => Math.max(0, prev - count));
+    setPendingSalesCount(prev => Math.max(0, prev - count));
+  }, []);
+
   /**
    * v2.12.17: Fast & Safe Sync Engine.
    * Processes a single offline receipt with all safety guards.
@@ -211,9 +245,11 @@ export const useDataSync = () => {
 
 
 
+      const batchTotalVal = receipt.upload_batch_total || receipt.uploadBatchTotal;
       const result = await mysqlApi.milkCollection.create({
         reference_no: receipt.reference_no,
         uploadrefno: receipt.uploadrefno,
+        ...(batchTotalVal ? { upload_batch_total: batchTotalVal, uploadBatchTotal: batchTotalVal } : {}),
         farmer_id: String(receipt.farmer_id || '').replace(/^#/, '').trim(),
         farmer_name: String(receipt.farmer_name || '').trim(),
         route: String(receipt.route || '').trim(),
@@ -294,6 +330,7 @@ export const useDataSync = () => {
               if (receipt.orderId && typeof receipt.orderId === 'number') {
                 try { await markReceiptSynced(receipt.orderId); } catch {}
               }
+              handleItemSyncedRealtime(receipt);
               return { success: true };
             }
           }
@@ -396,6 +433,7 @@ export const useDataSync = () => {
         } catch (delErr) {
           console.error(`[SYNC] Failed to delete record ${receipt.reference_no} from IDB`, delErr);
         }
+        handleItemSyncedRealtime(receipt);
         return { success: true };
       } else {
         // Handle explicit error responses
@@ -442,6 +480,7 @@ export const useDataSync = () => {
               if (receipt.orderId && typeof receipt.orderId === 'number') {
                 try { await markReceiptSynced(receipt.orderId); } catch {}
               }
+              handleItemSyncedRealtime(receipt);
               return { success: true };
             } else {
               console.warn(`[SYNC] Post-timeout verify FAILED: ${receipt.reference_no} not found on server.`);
@@ -522,6 +561,7 @@ export const useDataSync = () => {
             console.error(`[SYNC] Failed to cleanup idempotent record ${receipt.reference_no}`, delErr);
           }
 
+          handleItemSyncedRealtime(receipt);
           return { success: true };
         }
         return { success: false };
@@ -548,6 +588,7 @@ export const useDataSync = () => {
             if (receipt.orderId && typeof receipt.orderId === 'number') {
               try { await markReceiptSynced(receipt.orderId); } catch {}
             }
+            handleItemSyncedRealtime(receipt);
             return { success: true };
           }
         } catch (vErr) {
@@ -940,7 +981,7 @@ export const useDataSync = () => {
       // 1b. Sync pending store/AI sales
       if (forceBlocking) setSyncStatus('Uploading Sales...');
       try {
-        const salesSync = await syncSalesFromDB(getUnsyncedSales, deleteSale);
+        const salesSync = await syncSalesFromDB(getUnsyncedSales, deleteSale, undefined, handleSalesSyncedRealtime);
         console.log('[SYNC] Sales sync result:', salesSync);
         if (salesSync.synced > 0 && !silent) {
           toast.success(`Synced ${salesSync.synced} offline sale${salesSync.synced !== 1 ? 's' : ''}`);
@@ -1196,7 +1237,7 @@ export const useDataSync = () => {
       const unsyncedSales = await getUnsyncedSales();
       if (unsyncedSales.length > 0) {
         const { syncSalesFromDB } = await import('@/utils/salesSyncEngine');
-        await syncSalesFromDB(getUnsyncedSales, deleteSale);
+        await syncSalesFromDB(getUnsyncedSales, deleteSale, undefined, handleSalesSyncedRealtime);
       }
       await updatePendingCount(true);
     } catch (err) {

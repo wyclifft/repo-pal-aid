@@ -2075,6 +2075,19 @@ const handleRequest = async (req, res) => {
         // uploadrefno is the type-specific ID (milkid) for approval workflow
         let uploadrefno = body.uploadrefno || null;
 
+        const rawBatchTotal = body.upload_batch_total || body.uploadBatchTotal;
+        let uploadBatchTotal = null;
+        if (rawBatchTotal !== undefined && rawBatchTotal !== null && rawBatchTotal !== '') {
+          uploadBatchTotal = parseInt(rawBatchTotal, 10);
+          if (isNaN(uploadBatchTotal) || uploadBatchTotal < 1) {
+            return sendJSON(res, {
+              success: false,
+              error: 'INVALID_BATCH_TOTAL',
+              message: 'upload_batch_total must be a positive integer >= 1'
+            }, 400);
+          }
+        }
+
         console.log('🟢 BACKEND: Creating NEW transaction');
         console.log('📝 Reference:', transrefno);
         console.log('📝 UploadRef (milkId):', uploadrefno);
@@ -2145,6 +2158,23 @@ const handleRequest = async (req, res) => {
         }
 
         const cleanFarmerId = (body.farmer_id || '').replace(/^#/, '').trim();
+
+        if (uploadBatchTotal !== null) {
+          const [batchCheckRows] = await conn.query(
+            'SELECT UploadBatchTotal FROM transactions WHERE ccode = ? AND memberno = ? AND Uploadrefno = ? AND UploadBatchTotal IS NOT NULL LIMIT 1',
+            [ccode, cleanFarmerId, uploadrefno]
+          );
+          if (batchCheckRows.length > 0) {
+            const existingTotal = parseInt(batchCheckRows[0].UploadBatchTotal, 10);
+            if (!isNaN(existingTotal) && existingTotal !== uploadBatchTotal) {
+              return sendJSON(res, {
+                success: false,
+                error: 'BATCH_TOTAL_CONFLICT',
+                message: `Conflicting UploadBatchTotal (${uploadBatchTotal} vs existing ${existingTotal}) for batch`
+              }, 400);
+            }
+          }
+        }
 
         // Route validation: if route is not found in fm_tanks, allow sync with the exact route code the transaction carries to prevent data loss or sync rejection.
         const candidateRoute = (body.route_tcode || body.route || '').trim();
@@ -2298,24 +2328,25 @@ const handleRequest = async (req, res) => {
         }
 
         const attemptInsert = async (attemptTransrefno, attemptUploadrefno) => {
+          const finalUploadRef = (attemptUploadrefno && String(attemptUploadrefno).trim())
+            ? toCleanString(attemptUploadrefno)
+            : toCleanString(attemptTransrefno);
+
           try {
             const productCode = body.product_code || '';
             const deliveredBy = body.delivered_by || 'owner';
             const milkSessionId = body.milk_session_id || '';
 
-            const finalUploadRef = (attemptUploadrefno && String(attemptUploadrefno).trim())
-              ? toCleanString(attemptUploadrefno)
-              : toCleanString(attemptTransrefno);
-
             const [result] = await conn.query(
               `INSERT INTO transactions
-                (transrefno, Uploadrefno, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
+                (transrefno, Uploadrefno, UploadBatchTotal, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
                  transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice,
                  amount, icode, CAN, time, capType, entry_type, deliveredby, milk_session_id, Synced)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, ?, ?, ?, 0, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, ?, ?, ?, 0, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
               [
                 toCleanString(attemptTransrefno),
                 finalUploadRef,
+                uploadBatchTotal,
                 toCleanString(userId),
                 toCleanString(clerk),
                 toCleanString(deviceserial),
@@ -2373,8 +2404,11 @@ const handleRequest = async (req, res) => {
             });
             return {
               success: true,
+              accepted: true,
+              duplicate: false,
               reference_no: attemptTransrefno,
               uploadrefno: attemptUploadrefno,
+              upload_batch_total: uploadBatchTotal,
               backend_id: result.insertId,
               isNew: true
             };
@@ -2382,13 +2416,24 @@ const handleRequest = async (req, res) => {
             if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
               try {
                 const [existingRows] = await conn.query(
-                  'SELECT ID, transrefno, memberno, route, weight, session, transdate, Uploadrefno, icode, ccode FROM transactions WHERE transrefno = ? LIMIT 1',
+                  'SELECT ID, transrefno, memberno, route, weight, session, transdate, Uploadrefno, ccode, UploadBatchTotal FROM transactions WHERE transrefno = ? LIMIT 1',
                   [attemptTransrefno]
                 );
                 if (existingRows.length > 0) {
                   const existing = existingRows[0];
+                  const tenantMatch = String(existing.ccode || '').trim() === String(ccode || '').trim();
+                  const memberMatch = String(existing.memberno || '').trim() === String(cleanFarmerId || '').trim();
+                  const uploadRefMatch = String(existing.Uploadrefno || '').trim() === String(finalUploadRef || '').trim();
+                  if (!tenantMatch || !memberMatch || !uploadRefMatch) {
+                    console.warn(`⚠️ Duplicate identity collision: ${attemptTransrefno} belongs to different tenant or batch.`);
+                    return {
+                      success: false,
+                      collision: true,
+                      error: 'DUPLICATE_TENANT_MISMATCH',
+                      message: 'Duplicate transaction identity belongs to a different tenant or batch.'
+                    };
+                  }
                   const payloadMatch = (
-                    String(existing.memberno || '').trim() === String(cleanFarmerId || '').trim() &&
                     Math.abs(Number(existing.weight || 0) - Number(body.weight || 0)) < 0.01 &&
                     String(existing.session || '').trim().toUpperCase() === String(normalizedSession || '').trim().toUpperCase()
                   );
@@ -2398,8 +2443,11 @@ const handleRequest = async (req, res) => {
 
                     return {
                       success: true,
+                      accepted: true,
+                      duplicate: true,
                       reference_no: attemptTransrefno,
                       uploadrefno: attemptUploadrefno,
+                      upload_batch_total: existing.UploadBatchTotal !== null ? existing.UploadBatchTotal : uploadBatchTotal,
                       backend_id: existing.ID,
                       cumulative_weight: cumulativeData?.cumulative_weight,
                       by_product: cumulativeData?.by_product,
@@ -2420,11 +2468,13 @@ const handleRequest = async (req, res) => {
               } catch (lookupErr) {
                 console.error('❌ Failed to lookup existing record for collision check:', lookupErr);
               }
-              console.log(`ℹ️ Record with reference ${attemptTransrefno} already exists (idempotent fallback)`);
               return {
                 success: true,
+                accepted: true,
+                duplicate: true,
                 reference_no: attemptTransrefno,
                 uploadrefno: attemptUploadrefno,
+                upload_batch_total: uploadBatchTotal,
                 isNew: false,
                 message: 'Record already exists (duplicate reference)'
               };
@@ -2447,13 +2497,16 @@ const handleRequest = async (req, res) => {
 
           return sendJSON(res, {
             success: true,
+            accepted: true,
+            duplicate: result.duplicate || false,
             message: 'Collection created',
             reference_no: result.reference_no,
             uploadrefno: result.uploadrefno,
+            upload_batch_total: result.upload_batch_total !== undefined ? result.upload_batch_total : uploadBatchTotal,
             backend_id: result.backend_id,
             cumulative_weight: cumulativeData?.cumulative_weight,
             by_product: cumulativeData?.by_product
-          }, 201);
+          }, result.duplicate ? 200 : 201);
         } catch (error) {
           console.error('❌ BACKEND INSERT ERROR:', error.message);
           return sendJSON(res, {
@@ -3220,7 +3273,16 @@ if (path === '/api/sales' && method === 'POST') {
         // Use frontend-provided references (same logic as Buy module)
         const transrefno = body.transrefno || body.sale_ref || `SALE-${Date.now()}`;
         const uploadrefno = body.uploadrefno || '';
-        
+
+        const rawBatchTotal = body.upload_batch_total || body.uploadBatchTotal;
+        let uploadBatchTotal = null;
+        if (rawBatchTotal !== undefined && rawBatchTotal !== null && rawBatchTotal !== '') {
+          uploadBatchTotal = parseInt(rawBatchTotal, 10);
+          if (isNaN(uploadBatchTotal) || uploadBatchTotal < 1) {
+            return sendJSON(res, { success: false, error: 'INVALID_BATCH_TOTAL', message: 'upload_batch_total must be >= 1' }, 400);
+          }
+        }
+
         // Determine transtype: 5 = Store, 6 = AI
         const rawTt = Number(body.transtype || body.Transtype || body.trans_type || 5);
         let transtype = 5;
@@ -3446,6 +3508,20 @@ if (path === '/api/sales' && method === 'POST') {
         }
 
         const cleanFarmerId = (body.farmer_id || '').replace(/^#/, '').trim();
+
+        if (uploadBatchTotal !== null) {
+          const [batchCheckRows] = await conn.query(
+            'SELECT UploadBatchTotal FROM transactions WHERE ccode = ? AND memberno = ? AND Uploadrefno = ? AND UploadBatchTotal IS NOT NULL LIMIT 1',
+            [ccode, cleanFarmerId, uploadrefno]
+          );
+          if (batchCheckRows.length > 0) {
+            const existingTotal = parseInt(batchCheckRows[0].UploadBatchTotal, 10);
+            if (!isNaN(existingTotal) && existingTotal !== uploadBatchTotal) {
+              return sendJSON(res, { success: false, error: 'BATCH_TOTAL_CONFLICT', message: 'Conflicting UploadBatchTotal for batch' }, 400);
+            }
+          }
+        }
+
         let memberRoute = '';
         if (cleanFarmerId && ccode) {
           try {
@@ -3461,43 +3537,75 @@ if (path === '/api/sales' && method === 'POST') {
           }
         }
 
-        await conn.query(
-          `INSERT INTO transactions 
-            (transrefno, Uploadrefno, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
-             transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice, 
-             amount, icode, CAN, time, capType, milk_session_id, photo_filename, photo_directory,
-             cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat, Synced)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
-          [
-            toCleanString(transrefno),
-            toCleanString(uploadrefno),
-            toCleanString(body.user_id || body.sold_by),
-            toCleanString(body.sold_by),
-            toCleanString(body.device_fingerprint),
-            toCleanString(cleanFarmerId || body.farmer_id),
-            toCleanString(storeRoute),
-            toCleanString(memberRoute),
-            toNumOrZero(body.quantity),
-            toCleanString(salesSessionVal),
-            transdate,
-            transtime,
-            toIntOrNull(transtype, 5),
-            0, 0, ccode, 0,
-            toNumOrZero(body.price),
-            toNumOrZero(amount),
-            toCleanString(body.item_code),
-            toCleanString(salesSeasonVal),
-            timestamp, 0, toCleanString(body.milk_session_id),
-            photoFilename,
-            photoDirectory,
-            toCleanString(body.cow_name),
-            toCleanString(body.cow_breed),
-            toIntOrNull(body.number_of_calves),
-            toCleanString(body.bullcode),
-            toCleanString(body.bullname),
-            body.nextheat || null
-          ]
-        );
+        try {
+          await conn.query(
+            `INSERT INTO transactions
+              (transrefno, Uploadrefno, UploadBatchTotal, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
+               transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice,
+               amount, icode, CAN, time, capType, milk_session_id, photo_filename, photo_directory,
+               cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat, Synced)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
+            [
+              toCleanString(transrefno),
+              toCleanString(uploadrefno),
+              uploadBatchTotal,
+              toCleanString(body.user_id || body.sold_by),
+              toCleanString(body.sold_by),
+              toCleanString(body.device_fingerprint),
+              toCleanString(cleanFarmerId || body.farmer_id),
+              toCleanString(storeRoute),
+              toCleanString(memberRoute),
+              toNumOrZero(body.quantity),
+              toCleanString(salesSessionVal),
+              transdate,
+              transtime,
+              toIntOrNull(transtype, 5),
+              0, 0, ccode, 0,
+              toNumOrZero(body.price),
+              toNumOrZero(amount),
+              toCleanString(body.item_code),
+              toCleanString(salesSeasonVal),
+              timestamp, 0, toCleanString(body.milk_session_id),
+              photoFilename,
+              photoDirectory,
+              toCleanString(body.cow_name),
+              toCleanString(body.cow_breed),
+              toIntOrNull(body.number_of_calves),
+              toCleanString(body.bullcode),
+              toCleanString(body.bullname),
+              body.nextheat || null
+            ]
+          );
+        } catch (salesErr) {
+          if (salesErr?.code === 'ER_DUP_ENTRY' || salesErr?.errno === 1062) {
+            const [existingRows] = await conn.query(
+              'SELECT transrefno, memberno, Uploadrefno, ccode, UploadBatchTotal FROM transactions WHERE transrefno = ? LIMIT 1',
+              [transrefno]
+            );
+            if (existingRows.length > 0) {
+              const ex = existingRows[0];
+              if (String(ex.ccode || '').trim() === String(ccode || '').trim() &&
+                  String(ex.memberno || '').trim() === String(cleanFarmerId || '').trim() &&
+                  String(ex.Uploadrefno || '').trim() === String(uploadrefno || '').trim()) {
+                return sendJSON(res, {
+                  success: true,
+                  accepted: true,
+                  duplicate: true,
+                  message: 'Sale already recorded (duplicate reference)',
+                  sale_ref: transrefno,
+                  uploadrefno,
+                  upload_batch_total: ex.UploadBatchTotal !== null ? ex.UploadBatchTotal : uploadBatchTotal,
+                  photo_saved: !!photoFilename,
+                  photo_path: photoFilename ? `${photoDirectory}/${photoFilename}` : null
+                }, 200);
+              } else {
+                return sendJSON(res, { success: false, error: 'DUPLICATE_TENANT_MISMATCH', message: 'Duplicate transaction identity belongs to a different tenant or batch.' }, 409);
+              }
+            }
+            throw salesErr;
+          }
+          throw salesErr;
+        }
         
         await conn.query(
           'UPDATE fm_items SET stockbal = stockbal - ? WHERE icode = ?',
@@ -3523,8 +3631,12 @@ if (path === '/api/sales' && method === 'POST') {
         
         return sendJSON(res, { 
           success: true, 
-          message: 'Sale recorded', 
+          accepted: true,
+          duplicate: false,
+          message: 'Sale recorded',
           sale_ref: transrefno,
+          uploadrefno,
+          upload_batch_total: uploadBatchTotal,
           photo_saved: !!photoFilename,
           photo_path: photoFilename ? `${photoDirectory}/${photoFilename}` : null
         }, 201);
@@ -3541,6 +3653,15 @@ if (path === '/api/sales' && method === 'POST') {
         }
         
         const uploadrefno = body.uploadrefno || '';
+
+        const rawBatchTotal = body.upload_batch_total || body.uploadBatchTotal;
+        let uploadBatchTotal = null;
+        if (rawBatchTotal !== undefined && rawBatchTotal !== null && rawBatchTotal !== '') {
+          uploadBatchTotal = parseInt(rawBatchTotal, 10);
+          if (isNaN(uploadBatchTotal) || uploadBatchTotal < 1) {
+            return sendJSON(res, { success: false, error: 'INVALID_BATCH_TOTAL', message: 'upload_batch_total must be >= 1' }, 400);
+          }
+        }
         const rawTt = Number(body.transtype || body.Transtype || body.trans_type || 5);
         let transtype = 5;
         if (rawTt === 6 || rawTt === 3 || String(body.recordType || '').toLowerCase().includes('ai')) {
@@ -3728,6 +3849,20 @@ if (path === '/api/sales' && method === 'POST') {
         }
 
         const cleanFarmerId = (body.farmer_id || '').replace(/^#/, '').trim();
+
+        if (uploadBatchTotal !== null) {
+          const [batchCheckRows] = await conn.query(
+            'SELECT UploadBatchTotal FROM transactions WHERE ccode = ? AND memberno = ? AND Uploadrefno = ? AND UploadBatchTotal IS NOT NULL LIMIT 1',
+            [ccode, cleanFarmerId, uploadrefno]
+          );
+          if (batchCheckRows.length > 0) {
+            const existingTotal = parseInt(batchCheckRows[0].UploadBatchTotal, 10);
+            if (!isNaN(existingTotal) && existingTotal !== uploadBatchTotal) {
+              return sendJSON(res, { success: false, error: 'BATCH_TOTAL_CONFLICT', message: 'Conflicting UploadBatchTotal for batch' }, 400);
+            }
+          }
+        }
+
         let memberRoute = '';
         if (cleanFarmerId && ccode) {
           try {
@@ -3760,14 +3895,15 @@ if (path === '/api/sales' && method === 'POST') {
           try {
             await conn.query(
               `INSERT INTO transactions 
-                (transrefno, Uploadrefno, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
+                (transrefno, Uploadrefno, UploadBatchTotal, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
                  transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice, 
                  amount, icode, CAN, time, capType, milk_session_id, photo_filename, photo_directory,
                  cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat, Synced)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
               [
                 toCleanString(transrefno),
                 toCleanString(uploadrefno),
+                uploadBatchTotal,
                 toCleanString(body.user_id || body.sold_by),
                 toCleanString(body.sold_by),
                 toCleanString(body.device_fingerprint),
@@ -3799,7 +3935,22 @@ if (path === '/api/sales' && method === 'POST') {
             );
             insertedRefs.push(transrefno);
           } catch (itemError) {
-            if (itemError?.code === 'ER_DUP_ENTRY') {
+            if (itemError?.code === 'ER_DUP_ENTRY' || itemError?.errno === 1062) {
+              const [existingRows] = await conn.query(
+                'SELECT transrefno, memberno, Uploadrefno, ccode FROM transactions WHERE transrefno = ? LIMIT 1',
+                [transrefno]
+              );
+              if (existingRows.length > 0) {
+                const ex = existingRows[0];
+                if (String(ex.ccode || '').trim() === String(ccode || '').trim() &&
+                    String(ex.memberno || '').trim() === String(cleanFarmerId || '').trim() &&
+                    String(ex.Uploadrefno || '').trim() === String(uploadrefno || '').trim()) {
+                  duplicateRefs.push(transrefno);
+                  continue;
+                } else {
+                  return sendJSON(res, { success: false, error: 'DUPLICATE_TENANT_MISMATCH', message: 'Duplicate transaction identity belongs to a different tenant or batch.' }, 409);
+                }
+              }
               duplicateRefs.push(transrefno);
               continue;
             }
@@ -3830,8 +3981,11 @@ if (path === '/api/sales' && method === 'POST') {
         
         return sendJSON(res, { 
           success: true, 
+          accepted: true,
+          duplicate: allWereDuplicates,
           message: allWereDuplicates ? 'Batch already synced' : `Batch sale recorded: ${insertedCount} inserted`,
           uploadrefno,
+          upload_batch_total: uploadBatchTotal,
           transrefnos: insertedRefs,
           duplicate_transrefnos: duplicateRefs,
           inserted_count: insertedCount,

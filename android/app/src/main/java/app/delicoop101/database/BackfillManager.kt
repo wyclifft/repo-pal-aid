@@ -223,6 +223,7 @@ object BackfillManager {
             val aiBreed = json.optString("aibreed", json.optString("aiBreed", json.optString("bullcode", json.optString("bullCode", "")))).trim()
             val milkSessionId = json.optString("milk_session_id", json.optString("milkSessionId", "")).trim()
             val uploaded = if (record.isSynced) 1 else 0
+            val uploadBatchTotal = json.optInt("upload_batch_total", json.optInt("uploadBatchTotal", json.optInt("UploadBatchTotal", 1)))
 
             EmTransaction(
                 transrefno = refNo,
@@ -253,7 +254,8 @@ object BackfillManager {
                 time = record.createdAt,
                 cRoute = memberRoute,
                 capType = json.optInt("capType", 1),
-                onlineMode = json.optInt("onlineMode", 0)
+                onlineMode = json.optInt("onlineMode", 0),
+                uploadBatchTotal = uploadBatchTotal
             )
         } catch (e: Exception) {
             Log.w(TAG, "[BACKFILL] Could not parse payload for ref $refNo: ${e.message}")

@@ -423,7 +423,7 @@ export const DeviceZReportReceipt = ({
           produceName: data.produceName,
           transactions: filteredTransactions.map(tx => {
             const fullRef = String(tx.transrefno || (tx as any).referenceNo || (tx as any).uploadrefno || tx.refno || '').trim();
-            const shortRef = tx.refno || (fullRef.length >= 5 ? fullRef.slice(-5) : fullRef);
+            const shortRef = tx.refno || (fullRef.length >= 8 ? fullRef.slice(-8) : fullRef);
             return {
               ...tx,
               farmer_id: tx.farmer_id,
@@ -516,8 +516,8 @@ export const DeviceZReportReceipt = ({
   const weightUnit = 'KGS';
   const routeLabel = data.routeLabel || 'Center';
 
-  // Get last 5 digits of reference number
-  const getShortRef = (refno: string) => (refno || '').slice(-8);
+  // Get last 8 digits of reference number uniformly across all Z reports
+  const getShortRef = (refno: string) => (refno || '').trim().slice(-8);
 
   // Render transactions for a type group.
   const renderTypeSection = (group: TypeGroup, isFirst: boolean) => {
@@ -525,7 +525,7 @@ export const DeviceZReportReceipt = ({
     // Same template used for header AND every data row → guaranteed alignment.
     const gridTemplate = showMoney
       ? 'grid grid-cols-[6ch_8ch_1fr_1fr_5ch] gap-2'
-      : 'grid grid-cols-[7ch_6ch_1fr_5ch] gap-2';
+      : 'grid grid-cols-[7ch_8ch_1fr_5ch] gap-2';
 
     // Suppress single-product divider when the section only has one product.
     const distinctProducts = new Set(group.transactions.map(t => t.product_code || '')).size;

@@ -1439,12 +1439,12 @@
 //   - Fixed online duplicate lookup in `BuyProduceScreen.tsx` to require exact session matches and removed erroneous `collections[0]` fallback.
 //   - Fixed 24-hour midnight formatting in `SessionSelector.tsx` so `24:00` renders as `12:00 AM` instead of `12:00 PM`.
 //
-export const APP_VERSION = '2.12.109';
-export const APP_VERSION_CODE = 260;
+export const APP_VERSION = '2.12.110';
+export const APP_VERSION_CODE = 261;
 
 
 // Short slug embedded in the built APK filename (see android/app/build.gradle).
-export const APP_FIX_TAG = 'evening-session-duplicate-fix';
+export const APP_FIX_TAG = 'upload-batch-total-sms-fix';
 
 
 

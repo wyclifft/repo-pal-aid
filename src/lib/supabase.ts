@@ -91,6 +91,8 @@ export interface MilkCollection {
   reference_no?: string;      // → DB: transrefno
   uploadrefno?: string;       // → DB: Uploadrefno - Formatted reference (devcode + milkId)
   Uploadrefno?: string;       // → DB: Uploadrefno - Explicit alias
+  upload_batch_total?: number; // → DB: UploadBatchTotal - Total records in batch
+  uploadBatchTotal?: number;  // → DB: UploadBatchTotal - Alias
   farmer_id: string;          // → DB: memberno
   memberno?: string;          // → DB: memberno (explicit alias for local DB)
   memberNo?: string;          // → DB: memberno (explicit alias for local DB)

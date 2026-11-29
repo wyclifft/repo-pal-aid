@@ -197,11 +197,33 @@ export const Dashboard = ({
     const handleRefresh = () => {
       refreshUnsyncedReceipts();
     };
+    const handleItemSyncedRealtime = (e: CustomEvent<{ count?: number; type?: string; receipt?: any }>) => {
+      const dec = e.detail?.count || 1;
+      if (e.detail?.type === 'milk' || !e.detail?.type) {
+        setLocalUnsyncedReceipts(prev => {
+          if (!prev || prev.length === 0) return [];
+          const normRef = String(e.detail?.receipt?.reference_no || e.detail?.receipt?.referenceNo || '').trim().toUpperCase();
+          if (normRef) {
+            const filtered = prev.filter(r => String(r.reference_no || r.referenceNo || '').trim().toUpperCase() !== normRef);
+            return filtered.length < prev.length ? filtered : prev.slice(dec);
+          }
+          return prev.slice(dec);
+        });
+      } else if (e.detail?.type === 'sale') {
+        setPendingStoreSalesCount(prev => Math.max(0, prev - dec));
+        setLocalUnsyncedSalesCount(prev => Math.max(0, prev - dec));
+      } else if (e.detail?.type === 'ai') {
+        setPendingAISalesCount(prev => Math.max(0, prev - dec));
+        setLocalUnsyncedSalesCount(prev => Math.max(0, prev - dec));
+      }
+    };
     window.addEventListener('receiptSaved', handleRefresh);
     window.addEventListener('syncComplete', handleRefresh);
+    window.addEventListener('itemSyncedRealtime', handleItemSyncedRealtime as EventListener);
     return () => {
       window.removeEventListener('receiptSaved', handleRefresh);
       window.removeEventListener('syncComplete', handleRefresh);
+      window.removeEventListener('itemSyncedRealtime', handleItemSyncedRealtime as EventListener);
     };
   }, [refreshUnsyncedReceipts]);
 

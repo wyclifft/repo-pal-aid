@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
         StoreTransaction::class,
         Season::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class DelicoopDatabase : RoomDatabase() {
@@ -387,6 +387,17 @@ abstract class DelicoopDatabase : RoomDatabase() {
         }
 
         /**
+         * Migration from version 3 to 4.
+         * Adds upload_batch_total column to em_transaction table.
+         */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.d(TAG, "[DB] Running migration 3 -> 4 to add upload_batch_total")
+                db.execSQL("ALTER TABLE em_transaction ADD COLUMN upload_batch_total INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
          * Get the singleton database instance.
          */
         fun getInstance(context: Context): DelicoopDatabase {
@@ -440,10 +451,10 @@ abstract class DelicoopDatabase : RoomDatabase() {
 
             Log.d(TAG, "[DB] Updated stored device code: '$oldDevCode' -> '$sanitized'")
 
-            if (!oldDbName.equals(newDbName, ignoreCase = true) || INSTANCE == null) {
+            if (!oldDbName.equals(newDbName, ignoreCase = true) || INSTANCE == null || INSTANCE?.isOpen == false) {
                 Log.d(TAG, "[DB] Switching active database from '$oldDbName' to '$newDbName'")
                 
-                // 1. Close current connection
+                // 1. Close current connection safely
                 closeDatabase()
 
                 // 2. Migrate existing database file to new name
@@ -572,7 +583,7 @@ abstract class DelicoopDatabase : RoomDatabase() {
                 DelicoopDatabase::class.java,
                 dbName
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 // Single file mode (no .wal or .shm sidecar files)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .build()
@@ -580,10 +591,24 @@ abstract class DelicoopDatabase : RoomDatabase() {
 
         fun closeDatabase() {
             synchronized(this) {
-                INSTANCE?.close()
-                INSTANCE = null
-                isOpened.set(false)
-                Log.d(TAG, "[DB] Database connection closed")
+                val currentInstance = INSTANCE
+                if (currentInstance != null) {
+                    try {
+                        DatabaseLogger.flush()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "[DB] Logger flush error before DB close: ${e.message}")
+                    }
+                    try {
+                        if (currentInstance.isOpen) {
+                            currentInstance.close()
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "[DB] Error closing database instance: ${e.message}")
+                    }
+                    INSTANCE = null
+                    isOpened.set(false)
+                    Log.d(TAG, "[DB] Database connection closed")
+                }
             }
         }
 

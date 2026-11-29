@@ -130,7 +130,17 @@ const AIPage = () => {
   useEffect(() => {
     updatePendingAISalesCount();
     const interval = setInterval(updatePendingAISalesCount, 10000);
-    return () => clearInterval(interval);
+    const handleItemSynced = (e: CustomEvent<{ count?: number; type?: string }>) => {
+      if (e.detail?.type === 'ai' || e.detail?.type === 'sale') {
+        const dec = e.detail?.count || 1;
+        setPendingAISalesCount(prev => Math.max(0, prev - dec));
+      }
+    };
+    window.addEventListener('itemSyncedRealtime', handleItemSynced as EventListener);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('itemSyncedRealtime', handleItemSynced as EventListener);
+    };
   }, [updatePendingAISalesCount]);
 
   // Online status tracking
@@ -621,6 +631,8 @@ const AIPage = () => {
         const aiTransaction = {
           transrefno: currentTransRefNo,
           uploadrefno: refs.uploadrefno,
+          upload_batch_total: cart.length,
+          uploadBatchTotal: cart.length,
           transtype: TRANSTYPE_AI, // AI transaction type (6)
           Transtype: TRANSTYPE_AI,
           trans_type: TRANSTYPE_AI,
