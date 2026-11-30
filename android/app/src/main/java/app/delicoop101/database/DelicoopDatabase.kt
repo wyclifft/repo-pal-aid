@@ -64,13 +64,14 @@ abstract class DelicoopDatabase : RoomDatabase() {
 
     companion object {
         private const val TAG = "DelicoopDatabase"
-        private const val BASE_DATABASE_NAME = "delicoop101_database"
+        private const val BASE_DATABASE_NAME = DeviceDatabaseName.BASE_NAME
         private const val PREFS_NAME = "delicoop_db_prefs"
         private const val KEY_DEVCODE = "devcode"
-        private const val DEFAULT_DEVCODE = "AH04"
 
         @Volatile
         private var INSTANCE: DelicoopDatabase? = null
+        @Volatile
+        private var activeDatabaseName: String? = null
         private val isOpened = AtomicBoolean(false)
 
         /**
@@ -401,12 +402,25 @@ abstract class DelicoopDatabase : RoomDatabase() {
          * Get the singleton database instance.
          */
         fun getInstance(context: Context): DelicoopDatabase {
+            val configuredName = getDatabaseName(context)
             val instance = INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context).also { db ->
                     INSTANCE = db
+                    activeDatabaseName = configuredName
                 }
             }
-            forceOpen(instance)
+            try {
+                forceOpen(instance)
+            } catch (error: Exception) {
+                synchronized(this) {
+                    if (INSTANCE === instance) {
+                        INSTANCE = null
+                        activeDatabaseName = null
+                        isOpened.set(false)
+                    }
+                }
+                throw error
+            }
             BackfillManager.triggerBackfillIfNeeded(context.applicationContext)
             return instance
         }
@@ -416,20 +430,30 @@ abstract class DelicoopDatabase : RoomDatabase() {
          */
         fun getDatabaseName(context: Context): String {
             val devCode = getDeviceCode(context)
-            val dbName = "${BASE_DATABASE_NAME}_${devCode}"
+            val dbName = DeviceDatabaseName.databaseName(devCode)
             Log.d(TAG, "[DB] Resolved dynamic database name: $dbName")
             return dbName
         }
 
         /**
-         * Retrieve configured device code from SharedPreferences
+         * Return whether this installation has received its assigned device code.
          */
-        fun getDeviceCode(context: Context): String {
+        fun hasConfiguredDeviceCode(context: Context): Boolean = configuredDeviceCode(context) != null
+
+        private fun configuredDeviceCode(context: Context): String? {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val rawCode = prefs.getString(KEY_DEVCODE, null) 
-                ?: prefs.getString("deviceCode", null) 
-                ?: DEFAULT_DEVCODE
-            return rawCode.replace("[^a-zA-Z0-9]".toRegex(), "").ifEmpty { DEFAULT_DEVCODE }
+            val rawCode = prefs.getString(KEY_DEVCODE, null) ?: prefs.getString("deviceCode", null)
+            return try {
+                rawCode?.let { DeviceDatabaseName.normalize(it) }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
+        /** Retrieve the assigned device code; never substitute a shared fallback code. */
+        fun getDeviceCode(context: Context): String {
+            return configuredDeviceCode(context)
+                ?: throw IllegalStateException("Device code is not assigned; native database access is blocked")
         }
 
         /**
@@ -438,33 +462,94 @@ abstract class DelicoopDatabase : RoomDatabase() {
          */
         @Synchronized
         fun setDeviceCode(context: Context, devCode: String): String {
-            val sanitized = devCode.replace("[^a-zA-Z0-9]".toRegex(), "").ifEmpty { DEFAULT_DEVCODE }
-            val oldDevCode = getDeviceCode(context)
-            val oldDbName = "${BASE_DATABASE_NAME}_${oldDevCode}"
-            val newDbName = "${BASE_DATABASE_NAME}_${sanitized}"
+            val sanitized = DeviceDatabaseName.normalize(devCode)
+            val previousDeviceCode = configuredDeviceCode(context)
+            val newDbName = DeviceDatabaseName.databaseName(sanitized)
+
+            if (activeDatabaseName != null && activeDatabaseName != newDbName) {
+                closeDatabase()
+            }
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit()
+            val saved = prefs.edit()
                 .putString(KEY_DEVCODE, sanitized)
                 .putString("deviceCode", sanitized)
                 .commit()
+            check(saved) { "Could not persist assigned device code before opening native storage" }
 
-            Log.d(TAG, "[DB] Updated stored device code: '$oldDevCode' -> '$sanitized'")
+            Log.d(TAG, "[DB] Assigned device code saved: '${previousDeviceCode ?: "unassigned"}' -> '$sanitized'")
 
-            if (!oldDbName.equals(newDbName, ignoreCase = true) || INSTANCE == null || INSTANCE?.isOpen == false) {
-                Log.d(TAG, "[DB] Switching active database from '$oldDbName' to '$newDbName'")
-                
-                // 1. Close current connection safely
-                closeDatabase()
+            val targetFile = context.getDatabasePath(newDbName)
+            DatabaseBackupManager.restoreIfNeeded(context)
 
-                // 2. Migrate existing database file to new name
-                renameDatabaseFile(context, oldDbName, newDbName)
-                
-                // 3. Re-open connection under new database name
-                getInstance(context)
+            if (!targetFile.exists() || targetFile.length() == 0L) {
+                val firstLegacyFile = getLegacyDatabaseFiles(context, newDbName, previousDeviceCode).firstOrNull()
+                if (firstLegacyFile != null && !renameDatabaseFile(context, firstLegacyFile.name, newDbName)) {
+                    throw IllegalStateException("Could not safely move legacy database ${firstLegacyFile.name}")
+                }
+            }
+
+            getInstance(context)
+
+            val legacyFiles = getLegacyDatabaseFiles(context, newDbName, previousDeviceCode)
+            if (legacyFiles.isNotEmpty()) {
+                legacyFiles.forEach { legacyFile ->
+                    check(DatabaseConsolidator.merge(legacyFile, targetFile)) {
+                        "Legacy database ${legacyFile.name} was retained because its records could not be verified"
+                    }
+                }
+
+                if (DatabaseBackupManager.backupDatabase(context)) {
+                    legacyFiles.forEach { deleteDatabaseFileAndSidecars(it) }
+                    Log.i(TAG, "[DB] Consolidated ${legacyFiles.size} legacy database file(s) into $newDbName")
+                } else {
+                    Log.w(TAG, "[DB] Legacy files retained until a device-code backup succeeds")
+                }
             }
 
             return newDbName
+        }
+
+        private fun getLegacyDatabaseFiles(
+            context: Context,
+            targetName: String,
+            previousDeviceCode: String?
+        ): List<java.io.File> {
+            val directory = context.getDatabasePath(targetName).parentFile ?: return emptyList()
+            val targetFileName = context.getDatabasePath(targetName).name
+            val candidates = directory.listFiles()?.filter { file ->
+                file.isFile &&
+                    (file.name == BASE_DATABASE_NAME || file.name.startsWith("${BASE_DATABASE_NAME}_")) &&
+                    file.name != targetFileName &&
+                    !file.name.endsWith("-journal") &&
+                    !file.name.endsWith("-wal") &&
+                    !file.name.endsWith("-shm") &&
+                    !file.name.endsWith("_backup.db") &&
+                    !file.name.endsWith(".tmp") &&
+                    file.length() > 0L
+            } ?: emptyList()
+
+            val preferredNames = listOfNotNull(
+                previousDeviceCode?.let { DeviceDatabaseName.databaseName(it) },
+                DeviceDatabaseName.databaseName("AH04"),
+                DeviceDatabaseName.databaseName("TEST"),
+                BASE_DATABASE_NAME
+            )
+            return candidates.sortedWith(
+                compareBy<java.io.File> { file ->
+                    val preferredIndex = preferredNames.indexOf(file.name)
+                    if (preferredIndex >= 0) preferredIndex else preferredNames.size
+                }.thenBy { it.name }
+            )
+        }
+
+        private fun deleteDatabaseFileAndSidecars(databaseFile: java.io.File) {
+            listOf("", "-journal", "-wal", "-shm").forEach { suffix ->
+                val file = java.io.File(databaseFile.absolutePath + suffix)
+                if (file.exists() && !file.delete()) {
+                    Log.w(TAG, "[DB] Could not remove verified legacy file ${file.name}")
+                }
+            }
         }
 
         /**
@@ -485,7 +570,7 @@ abstract class DelicoopDatabase : RoomDatabase() {
             // If destination already exists with valid data, do not overwrite unless empty
             if (dstFile.exists() && dstFile.length() > 0L) {
                 Log.d(TAG, "[DB] Target database file '$dstName' already exists (${dstFile.length()} bytes)")
-                return true
+                return false
             }
 
             dstFile.parentFile?.mkdirs()
@@ -520,12 +605,15 @@ abstract class DelicoopDatabase : RoomDatabase() {
         }
 
         private fun forceOpen(db: DelicoopDatabase) {
-            if (isOpened.compareAndSet(false, true)) {
+            if (!isOpened.get()) {
                 try {
-                    val writableDb = db.openHelper.writableDatabase
+                    db.openHelper.writableDatabase
+                    isOpened.set(true)
                     Log.d(TAG, "[DB] Database file opened and schema verified")
                 } catch (e: Exception) {
+                    isOpened.set(false)
                     Log.e(TAG, "[DB] Failed to force-open database: ${e.message}", e)
+                    throw IllegalStateException("Native database could not be opened safely", e)
                 }
             }
         }
@@ -535,46 +623,12 @@ abstract class DelicoopDatabase : RoomDatabase() {
          */
         private fun buildDatabase(context: Context): DelicoopDatabase {
             val appContext = context.applicationContext
-            
+
+            // Validate identity before restore or Room can create any file.
+            val dbName = getDatabaseName(appContext)
+
             // Check if internal DB was cleared/wiped and auto-restore from external storage
             DatabaseBackupManager.restoreIfNeeded(appContext)
-
-            val dbName = getDatabaseName(appContext)
-            val targetDbFile = appContext.getDatabasePath(dbName)
-
-            // Auto-migrate fallback DB files (e.g. delicoop101_database_AH04) if target DB does not exist
-            if (!targetDbFile.exists() || targetDbFile.length() == 0L) {
-                val fallbackCandidates = mutableListOf(
-                    "${BASE_DATABASE_NAME}_${DEFAULT_DEVCODE}",
-                    BASE_DATABASE_NAME
-                )
-
-                val dbDir = targetDbFile.parentFile
-                if (dbDir != null && dbDir.exists()) {
-                    dbDir.listFiles()?.forEach { file ->
-                        if (file.isFile && file.name.startsWith("${BASE_DATABASE_NAME}_") 
-                            && !file.name.endsWith("-journal") 
-                            && !file.name.endsWith("-wal") 
-                            && !file.name.endsWith("-shm")) {
-                            if (!fallbackCandidates.contains(file.name)) {
-                                fallbackCandidates.add(file.name)
-                            }
-                        }
-                    }
-                }
-
-                for (fallbackName in fallbackCandidates) {
-                    if (!fallbackName.equals(dbName, ignoreCase = true)) {
-                        val fallbackFile = appContext.getDatabasePath(fallbackName)
-                        if (fallbackFile.exists() && fallbackFile.length() > 0L) {
-                            Log.d(TAG, "[DB] Auto-migrating existing database '${fallbackName}' -> '${dbName}'")
-                            if (renameDatabaseFile(appContext, fallbackName, dbName)) {
-                                break
-                            }
-                        }
-                    }
-                }
-            }
 
             Log.d(TAG, "[DB] Building unencrypted single-file database: $dbName")
 
@@ -606,6 +660,7 @@ abstract class DelicoopDatabase : RoomDatabase() {
                         Log.w(TAG, "[DB] Error closing database instance: ${e.message}")
                     }
                     INSTANCE = null
+                    activeDatabaseName = null
                     isOpened.set(false)
                     Log.d(TAG, "[DB] Database connection closed")
                 }

@@ -1,0 +1,4 @@
+- [ ] Bind Android database creation and backup names to the assigned device code only.
+- [ ] Consolidate legacy local databases without dropping pending transaction rows.
+- [ ] Make backup writes recoverable and preserve existing backup behavior.
+- [ ] Verify device-code naming rules, version alignment, and current diagnostics.

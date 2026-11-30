@@ -1,0 +1,1 @@
+- The Android offline database must be named only from the assigned device code; consolidate legacy files transactionally and retain their sources until the destination and backup are verified, so pending transactions survive upgrades.
