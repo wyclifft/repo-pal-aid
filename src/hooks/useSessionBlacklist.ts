@@ -203,9 +203,37 @@ export const useSessionBlacklist = (
         }
       }
 
-      setBlacklistedFarmerIds(blacklist);
-      setBlacklistedFarmerDetails(detailsMap);
-      console.log(`🚫 Blacklisted ${blacklist.size} farmers for ${coffee ? `coffee/${seasonCode}` : sessionType} session:`, Array.from(blacklist));
+      // Deduplicate state updates by checking set equality to avoid triggering top-level re-render loops
+      setBlacklistedFarmerIds(prev => {
+        if (prev.size === blacklist.size) {
+          let isEqual = true;
+          for (const id of blacklist) {
+            if (!prev.has(id)) {
+              isEqual = false;
+              break;
+            }
+          }
+          if (isEqual) return prev;
+        }
+        return blacklist;
+      });
+
+      setBlacklistedFarmerDetails(prev => {
+        if (prev.size === detailsMap.size) {
+          let isEqual = true;
+          for (const [key, val] of detailsMap) {
+            const pVal = prev.get(key);
+            if (!pVal || pVal.reference_no !== val.reference_no) {
+              isEqual = false;
+              break;
+            }
+          }
+          if (isEqual) return prev;
+        }
+        return detailsMap;
+      });
+
+      console.log(`🚫 Blacklisted ${blacklist.size} farmers for ${coffee ? `coffee/${seasonCode}` : sessionType} session`);
     } catch (error) {
       console.error('Failed to refresh blacklist:', error);
     } finally {

@@ -334,7 +334,14 @@ export const useAppSettingsStandalone = (): AppSettingsContextType => {
       return;
     }
 
-    setIsLoading(true);
+    // Only set global isLoading = true if we don't have cached settings loaded yet
+    setSettings(prev => {
+      if (!prev || Object.keys(prev).length === 0) {
+        setIsLoading(true);
+      }
+      return prev;
+    });
+
     try {
       const fingerprint = await generateDeviceFingerprint();
       setDeviceFingerprint(fingerprint);

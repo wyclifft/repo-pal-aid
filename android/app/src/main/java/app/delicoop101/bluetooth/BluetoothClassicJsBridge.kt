@@ -66,6 +66,18 @@ class BluetoothClassicJsBridge(
         null
     }
 
+    private val pendingScaleData = StringBuilder()
+
+    @JavascriptInterface
+    fun pollScaleData(): String {
+        synchronized(pendingScaleData) {
+            if (pendingScaleData.length == 0) return ""
+            val chunk = pendingScaleData.toString()
+            pendingScaleData.setLength(0)
+            return chunk
+        }
+    }
+
     @JavascriptInterface
     fun isAvailable(): String = safeJson {
         val adapter = adapter()
@@ -324,6 +336,7 @@ class BluetoothClassicJsBridge(
 
         val stream = connection.inputStream ?: return
         val address = connection.device?.address
+        val isScale = (role == "scale")
         val reader = Thread {
             val buffer = ByteArray(1024)
             while (!Thread.currentThread().isInterrupted && connection.socket?.isConnected == true) {
@@ -332,10 +345,16 @@ class BluetoothClassicJsBridge(
                     if (bytes > 0) {
                         val data = String(buffer, 0, bytes, Charsets.ISO_8859_1)
                         Log.d(TAG, "[BT][JS][$role] Read $bytes bytes: '$data'")
-                        emit("BluetoothClassic:dataReceived", JSONObject()
-                            .put("data", data)
-                            .put("role", role)
-                            .put("address", address))
+                        if (isScale) {
+                            synchronized(pendingScaleData) {
+                                pendingScaleData.append(data)
+                            }
+                        } else {
+                            emit("BluetoothClassic:dataReceived", JSONObject()
+                                .put("data", data)
+                                .put("role", role)
+                                .put("address", address))
+                        }
                     } else if (bytes < 0) {
                         val reason = "bt socket closed, read return: $bytes"
                         Log.e(TAG, "[BT][JS][$role] Read error: $reason")

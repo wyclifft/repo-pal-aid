@@ -433,8 +433,8 @@ export const parseScaleWeightText = (text: string): number | null => {
   const cleanText = text.replace(/[\x00-\x1F\x7F-\xFF\uFFFD]/g, '').trim();
   if (!cleanText) return null;
 
-  // Check if string still contains non-numeric corrupted characters
-  const hasCorruptedChars = /[^\w\s\.\,\+\-\:\=\;\/]/i.test(cleanText);
+  // Check if string still contains non-numeric corrupted characters (allow scale status bytes like '@', '?', '!', '~', '#')
+  const hasCorruptedChars = /[^\w\s\.\,\+\-\:\=\;\/\@\?\!\~\#]/i.test(cleanText);
 
   // Support frame delimiters (=, \r, \n, STX, ETX, NUL, ;, or lookahead headers ST/US/OL/QT/GS/NT/GW/NW/WW/GROSS/NET) - extract the latest frame from right to left
   const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]|(?=(?:ST|US|OL|QT|GS|NT|GW|NW|WW|GROSS|NET)\b)/i;
@@ -554,10 +554,10 @@ export const parseScaleWeightText = (text: string): number | null => {
     }
   }
 
-  // PRIORITY 5: Bare Decimal number match ("2.60", "+0002.60", " 5.6 ")
+  // PRIORITY 5: Bare Decimal number match ("2.60", "+0002.60", " 5.6 ", "@ 1.2")
   // Strictly requires clean text AND a decimal point to avoid matching random corrupted digits
   if (!hasCorruptedChars) {
-    const decimalMatch = text.match(/(?:^|[\s,:=])([+-]?)\s*(\d+\.\d+|\.\d+)(?:[\s,]|$)/);
+    const decimalMatch = text.match(/(?:^|[\s,:=@?!~#])([+-]?)\s*(\d+\.\d+|\.\d+)(?:[\s,]|$)/);
     if (decimalMatch) {
       const isNeg = decimalMatch[1] === '-';
       let weight = parseFloat(decimalMatch[2]);
@@ -585,12 +585,19 @@ export const parseScaleWeightText = (text: string): number | null => {
 
 // Parse weight data from DR Series scales (DR 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 150)
 const parseDRSeriesWeight = (rawBytes: Uint8Array, text: string): number | null => {
-  console.log(`📊 DR Parser input - text: "${text}", bytes: [${Array.from(rawBytes).map(b => b.toString(16).padStart(2, '0')).join(' ')}]`);
-
   // Try text parsing first
-  const parsedText = parseScaleWeightText(text);
+  let parsedText = parseScaleWeightText(text);
   if (parsedText !== null) {
     return parsedText;
+  }
+
+  // Fallback: If DR text starts with scale status header (e.g. '@', '?', '!', '~', '#'), strip status prefix and retry
+  const cleanedStatusText = text.replace(/^[@?!~#\s]+/, '');
+  if (cleanedStatusText && cleanedStatusText !== text) {
+    parsedText = parseScaleWeightText(cleanedStatusText);
+    if (parsedText !== null) {
+      return parsedText;
+    }
   }
 
   // PRIORITY 2: Structured binary formats with known headers
@@ -604,19 +611,16 @@ const parseDRSeriesWeight = (rawBytes: Uint8Array, text: string): number | null 
       }
       const weight = bcdValue / 1000;
       if (weight >= 0.1 && weight <= 200) {
-        console.log(`✅ DR Series parsed BCD: ${weight} kg`);
         return weight;
       }
     }
   }
 
-  console.log(`⚠️ DR Series: Could not parse weight from data`);
   return null;
 };
 
 // Parse weight data from Tuya BLE scales (TY)
 const parseTuyaWeight = (rawBytes: Uint8Array, text: string): number | null => {
-  console.log(`📊 Tuya Parser input - bytes: [${Array.from(rawBytes).map(b => b.toString(16).padStart(2, '0')).join(' ')}]`);
 
   // Tuya protocol often has weight in bytes 3-4 or 4-5 (Big Endian)
   // Standard report: [Header][Type][Len][W1][W0][Unit][...]
@@ -1283,9 +1287,6 @@ export const connectBluetoothScale = async (
 
         const handleWeightData = (value: DataView) => {
           const rawBytes = new Uint8Array(value.buffer);
-          const hex = Array.from(rawBytes).map(b => b.toString(16).padStart(2, '0')).join(' ');
-          console.log(`📊 BLE Notification [${characteristicUuid}]: ${hex}`);
-          
           const text = new TextDecoder().decode(value);
           const isTuya = Boolean(isTuyaDevice || (device.name && device.name.includes('TY')));
 
@@ -1568,9 +1569,6 @@ export const quickReconnect = async (
           // Helper for weight parsing - mirrors main connection logic
           const handleReconnectWeight = (value: DataView) => {
             const rawBytes = new Uint8Array(value.buffer);
-            const hex = Array.from(rawBytes).map(b => b.toString(16).padStart(2, '0')).join(' ');
-            console.log(`📊 BLE Reconnect Notification [${characteristicUuid}]: ${hex}`);
-
             const text = new TextDecoder().decode(value);
             processBleIncomingStream(rawBytes, text, Boolean(isTuyaDevice), (parsed) => {
               broadcastScaleWeightUpdate(parsed, scaleType);

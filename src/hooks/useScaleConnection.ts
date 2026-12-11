@@ -60,6 +60,15 @@ export const requestPermissions = async (): Promise<boolean> => {
   }
 };
 
+// Global module-level tracker to deduplicate scaleStabilityChange dispatches across all hook instances
+let globalLastDispatchedStability: boolean | null = null;
+let globalLastDispatchedWeight: number | null = null;
+
+export const resetGlobalStabilityTracker = () => {
+  globalLastDispatchedStability = null;
+  globalLastDispatchedWeight = null;
+};
+
 export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseScaleConnectionOptions) => {
   // Initialize from actual bluetooth state - recheck on each render to catch late connections
   const [scaleConnected, setScaleConnected] = useState(() => {
@@ -193,10 +202,10 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
     return (max - min) <= thresh && min >= -50;
   }, []);
 
-  const lastDispatchedStabilityRef = useRef<boolean | null>(null);
   const dispatchStabilityChange = useCallback((isStable: boolean, weight: number) => {
-    if (lastDispatchedStabilityRef.current !== isStable) {
-      lastDispatchedStabilityRef.current = isStable;
+    if (globalLastDispatchedStability !== isStable || globalLastDispatchedWeight !== weight) {
+      globalLastDispatchedStability = isStable;
+      globalLastDispatchedWeight = weight;
       window.dispatchEvent(new CustomEvent('scaleStabilityChange', { detail: { isStable, weight } }));
     }
   }, []);
@@ -208,24 +217,26 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
     setLastRawWeight(newWeight);
     setLiveWeight(newWeight);
     if (type) setScaleType(type);
-    
+
+    const roundedWeight = roundWeight(newWeight, 3);
+
+    // Always propagate live weight immediately to parent/form so it never gets stuck
+    onWeightChangeRef.current(roundedWeight);
+    onEntryTypeChangeRef.current('scale');
+
     // zeroOpt return-to-zero protection: if weight is <= zeroThreshold kg, propagate immediately
-    // so return-to-zero unlocks capture lock immediately even if scale is settling/fluctuating.
     const zeroThresh = getZeroThreshold();
     if (newWeight <= zeroThresh) {
-      onWeightChangeRef.current(newWeight);
-      onEntryTypeChangeRef.current('scale');
       updateWaitingState(false);
       setStableReadingProgress(newWeight === 0 ? 0 : 100);
       stableReadingsRef.current = [];
       lastStableWeightRef.current = newWeight;
-      dispatchStabilityChange(true, newWeight);
+      dispatchStabilityChange(true, roundedWeight);
       return;
     }
     
     if (requireStableReading && newWeight !== 0) {
       // Quantize using strict direct truncation (roundWeight) rather than Math.round.
-      // E.g., 1.35 is strictly truncated to 1.3 (not rounded up to 1.4).
       const quantizedWeight = roundWeight(newWeight, 1);
       const stepThresh = isTwoDecimalScale() ? 0.02 : STABLE_READING_THRESHOLD;
 
@@ -264,31 +275,24 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
         const stableWeight = stableReadingsRef.current.slice(-STABLE_READING_COUNT)
           .reduce((a, b) => a + b, 0) / STABLE_READING_COUNT;
         
-        // Preserve exact scale precision (up to 3 decimals)
         const finalWeight = roundWeight(stableWeight, 3);
         
-        // Update and broadcast stable weight (always propagate onWeightChange so parent state stays synced)
         const isNewStableReading = lastStableWeightRef.current === null || Math.abs(finalWeight - lastStableWeightRef.current) >= stepThresh;
         if (isNewStableReading) {
           console.log(`⚖️ Stability reached: ${finalWeight} kg (raw: ${newWeight})`);
           lastStableWeightRef.current = finalWeight;
         }
 
-        onWeightChangeRef.current(finalWeight);
-        onEntryTypeChangeRef.current('scale');
         updateWaitingState(false);
         setStableReadingProgress(100);
 
-        // Clear timeout
         if (stableTimeoutRef.current) {
           clearTimeout(stableTimeoutRef.current);
           stableTimeoutRef.current = null;
         }
 
-        // Broadcast that we have reached stability
         dispatchStabilityChange(true, finalWeight);
       } else {
-        // Readings are not stable (scale is fluctuating or settling) — ALWAYS lock capture
         updateWaitingState(true);
         lastStableWeightRef.current = null;
         if (stableReadingsRef.current.length > STABLE_READING_COUNT) {
@@ -297,12 +301,6 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
         dispatchStabilityChange(false, quantizedWeight);
       }
     } else {
-      // No stable reading required OR weight is <= 0 - use weight directly
-      // v2.12.61: Propagate negative values for display (e.g. tared scale with container removed)
-      onWeightChangeRef.current(newWeight);
-      onEntryTypeChangeRef.current('scale');
-
-      // If weight is <= 0, we are definitely not waiting for a stable capture reading
       if (newWeight <= 0) {
         updateWaitingState(false);
         setStableReadingProgress(0);

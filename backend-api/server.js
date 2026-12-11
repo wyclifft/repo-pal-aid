@@ -7298,7 +7298,7 @@ const server = http.createServer((req, res) => {
 // v2.10.119 (backend hotfix): HTTP keep-alive idle reaper. Node fires this
 // callback when a socket sits idle (no request in flight) for
 // REQUEST_TIMEOUT_MS ms — typical for Capacitor clients between API calls.
-// We silently destroy the idle socket so it doesn't linger; the client
+// We silently destroy the idle socket so it doesn't linger; the
 // transparently reopens a new connection on its next request. Previously
 // this path warned on every idle close, flooding stderr with harmless
 // "[TIMEOUT] socket idle" lines. NOTE: this is socket-level only — it does

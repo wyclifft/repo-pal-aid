@@ -1,4 +1,9 @@
 // Shared app version constant — update here and in android/app/build.gradle
+// v2.12.111: PERIODIC REPORT TOTAL WEIGHT NAN FIX.
+//   - Fixed Periodic Report summary header displaying 'NaN kg Total' when total_weight fields arrive as strings from MySQL/IndexedDB JSON responses.
+//   - Enforced explicit Number(...) casting for item.total_weight and item.collection_count during reduce calculation in PeriodicReport.tsx.
+//   - Formatted header total using formatWeight(totalWeight) for full consistency with scale precision settings and table rows.
+//
 // v2.12.109: EVENING SESSION DUPLICATE DELIVERY BLOCKAGE & MIDNIGHT FORMATTING FIX.
 //   - Fixed Evening session collection blockage where distinct PM sessions (AFTERNOON vs EVENING) were falsely cross-matched by generic PM wildcard logic.
 //   - Introduced `isSameSession` helper in `sessionMetadata.ts` to strictly enforce session boundaries across IndexedDB receipts and online API checks.
@@ -1439,8 +1444,8 @@
 //   - Fixed online duplicate lookup in `BuyProduceScreen.tsx` to require exact session matches and removed erroneous `collections[0]` fallback.
 //   - Fixed 24-hour midnight formatting in `SessionSelector.tsx` so `24:00` renders as `12:00 AM` instead of `12:00 PM`.
 //
-export const APP_VERSION = '2.12.110';
-export const APP_VERSION_CODE = 261;
+export const APP_VERSION = '2.12.111';
+export const APP_VERSION_CODE = 262;
 
 
 // Short slug embedded in the built APK filename (see android/app/build.gradle).

@@ -102,6 +102,7 @@ type AndroidClassicBridge = {
   disconnect(payload: string): string;
   isConnected(payload: string): string;
   write(payload: string): string;
+  pollScaleData(): string;
 };
 
 const androidClassicBridge = (): AndroidClassicBridge | undefined => (window as any).BluetoothClassicAndroid;
@@ -311,6 +312,7 @@ let dataListenerHandle: PluginListenerHandle | null = null;
 let connectionListenerHandle: PluginListenerHandle | null = null;
 let printerConnectionListenerHandle: PluginListenerHandle | null = null;
 let pollIntervalHandle: ReturnType<typeof setInterval> | null = null;
+let scalePollInterval: ReturnType<typeof setInterval> | null = null;
 let lastDataReceivedTime = 0;
 
 // Storage keys
@@ -584,6 +586,85 @@ export const parseSerialWeightData = (data: string): number | null => {
 let activeOnWeightUpdateCallback: ((weight: number) => void) | null = null;
 let serialBuffer = '';
 
+const processScaleDataChunk = (rawData: string, address?: string, deviceName?: string) => {
+  if (!classicScale.isConnected && address) {
+    const stored = getStoredClassicDevice();
+    const name = deviceName || stored?.name || 'Classic Scale';
+    classicScale = {
+      device: { address, name, bonded: true },
+      address,
+      isConnected: true,
+      connectionType: 'classic-spp',
+    };
+    broadcastScaleConnectionChange(true);
+  }
+
+  if (!classicScale.isConnected) return;
+  if (!rawData) return;
+
+  lastDataReceivedTime = Date.now();
+
+  // Fast-path: try parsing rawData directly (instant for full 17-byte frames)
+  const directWeight = parseSerialWeightData(rawData);
+  if (directWeight !== null) {
+    serialBuffer = '';
+    console.log(`⚖️ [BT][scale] Parsed valid weight (direct): ${directWeight} kg`);
+    broadcastScaleWeightUpdate(directWeight, 'Classic-SPP');
+    if (activeOnWeightUpdateCallback) {
+      try {
+        activeOnWeightUpdateCallback(directWeight);
+      } catch (callbackError) {}
+    }
+    return;
+  }
+
+  // Accumulate serial stream buffer with strict size limit to prevent stale history backlog
+  serialBuffer += rawData;
+  if (serialBuffer.length > 256) {
+    serialBuffer = serialBuffer.slice(-128);
+  }
+
+  const weight = parseSerialWeightData(serialBuffer);
+  if (weight !== null) {
+    serialBuffer = '';
+    console.log(`⚖️ [BT][scale] Parsed valid weight (buffer): ${weight} kg`);
+    broadcastScaleWeightUpdate(weight, 'Classic-SPP');
+    if (activeOnWeightUpdateCallback) {
+      try {
+        activeOnWeightUpdateCallback(weight);
+      } catch (callbackError) {}
+    }
+    return;
+  }
+
+  // Fallback delimiter splitting: prioritize the most recent line
+  const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]|(?=(?:ST|US|OL|QT|GS|NT|GW|NW|WW|GROSS|NET)\b)/i;
+  if (FRAME_DELIMITER_REGEX.test(serialBuffer)) {
+    const lines = serialBuffer.split(FRAME_DELIMITER_REGEX);
+    let latestWeight: number | null = null;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const cleanLine = lines[i].trim();
+      if (!cleanLine) continue;
+      const parsed = parseSerialWeightData(cleanLine);
+      if (parsed !== null) {
+        latestWeight = parsed;
+        break;
+      }
+    }
+
+    if (latestWeight !== null) {
+      serialBuffer = '';
+      console.log(`⚖️ [BT][scale] Parsed valid weight (latest line): ${latestWeight} kg`);
+      broadcastScaleWeightUpdate(latestWeight, 'Classic-SPP');
+      if (activeOnWeightUpdateCallback) {
+        try {
+          activeOnWeightUpdateCallback(latestWeight);
+        } catch (callbackError) {}
+      }
+    }
+  }
+};
+
 /**
  * Set up continuous data listener for incoming Classic Bluetooth scale stream.
  */
@@ -601,102 +682,31 @@ export const setupClassicScaleDataListener = async (
     dataListenerHandle = null;
   }
 
+  if (scalePollInterval) {
+    clearInterval(scalePollInterval);
+    scalePollInterval = null;
+  }
+
   dataListenerHandle = await BluetoothClassic.addListener('dataReceived', (event: any) => {
     if (event.role && event.role !== 'scale') {
       return;
     }
-
-    // Auto-sync connection state if native stream delivers scale bytes
-    if (!classicScale.isConnected && event.address) {
-      const stored = getStoredClassicDevice();
-      const deviceName = event.name || stored?.name || 'Classic Scale';
-      console.log(`📡 [BT][scale] Stream chunk received while JS state disconnected — auto-syncing scale state for ${deviceName} (${event.address})`);
-      classicScale = {
-        device: { address: event.address, name: deviceName, bonded: true },
-        address: event.address,
-        isConnected: true,
-        connectionType: 'classic-spp',
-      };
-      broadcastScaleConnectionChange(true);
-    }
-
-    if (!classicScale.isConnected) {
-      return;
-    }
-
-    const rawData = event.data ?? event.value ?? '';
-    if (!rawData) return;
-
-    lastDataReceivedTime = Date.now();
-    console.log(`📡 [BT][scale] Raw stream chunk received (${rawData.length} chars): ${JSON.stringify(rawData)}`);
-
-    // Accumulate serial stream buffer
-    serialBuffer += rawData;
-    if (serialBuffer.length > 2048) {
-      serialBuffer = serialBuffer.slice(-1024);
-    }
-
-    // Support frame delimiters: \r, \n, =, \x02 (STX), \x03 (ETX), \x00 (NUL), ;, or lookahead for headers (ST, US, OL, QT, GS, NT, GW, NW, WW, GROSS, NET)
-    const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]|(?=(?:ST|US|OL|QT|GS|NT|GW|NW|WW|GROSS|NET)\b)/i;
-
-    if (FRAME_DELIMITER_REGEX.test(serialBuffer)) {
-      const lines = serialBuffer.split(FRAME_DELIMITER_REGEX);
-      let pendingTail = '';
-      if (!FRAME_DELIMITER_REGEX.test(rawData.slice(-1))) {
-        pendingTail = lines.pop() || '';
-      } else {
-        pendingTail = '';
-      }
-
-      let latestWeight: number | null = null;
-      for (const line of lines) {
-        const cleanLine = line.trim();
-        if (!cleanLine) continue;
-        const weight = parseSerialWeightData(cleanLine);
-        if (weight !== null) {
-          latestWeight = weight;
-        }
-      }
-
-      // CRITICAL FIX: Check if pendingTail itself is already a complete parseable weight!
-      // (e.g. for leading '=' delimiter scales like "= 00003.4" where rawData.slice(-1) is '4')
-      if (pendingTail.trim()) {
-        const tailWeight = parseSerialWeightData(pendingTail.trim());
-        if (tailWeight !== null) {
-          latestWeight = tailWeight;
-          pendingTail = ''; // Clear pendingTail so it doesn't get trapped or duplicated
-        }
-      }
-
-      serialBuffer = pendingTail;
-
-      if (latestWeight !== null) {
-        console.log(`⚖️ [BT][scale] Parsed valid weight: ${latestWeight} kg`);
-        broadcastScaleWeightUpdate(latestWeight, 'Classic-SPP');
-        if (activeOnWeightUpdateCallback) {
-          try {
-            activeOnWeightUpdateCallback(latestWeight);
-          } catch (callbackError) {
-            // Callback stale
-          }
-        }
-      }
-    } else if (serialBuffer.length >= 2) {
-      const weight = parseSerialWeightData(serialBuffer);
-      if (weight !== null) {
-        console.log(`⚖️ [BT][scale] Parsed valid weight from raw buffer: ${weight} kg`);
-        serialBuffer = '';
-        broadcastScaleWeightUpdate(weight, 'Classic-SPP');
-        if (activeOnWeightUpdateCallback) {
-          try {
-            activeOnWeightUpdateCallback(weight);
-          } catch (callbackError) {}
-        }
-      } else if (serialBuffer.length > 64) {
-        serialBuffer = serialBuffer.slice(-32);
-      }
-    }
+    processScaleDataChunk(event.data ?? event.value ?? '', event.address, event.name);
   });
+
+  // High-speed direct polling for Android Classic JS fallback bridge (bypasses UI thread evaluateJavascript queueing lag)
+  const bridge = (window as any).BluetoothClassicAndroid;
+  if (bridge && typeof bridge.pollScaleData === 'function') {
+    scalePollInterval = setInterval(() => {
+      if (!classicScale.isConnected) return;
+      try {
+        const rawData = bridge.pollScaleData();
+        if (rawData && typeof rawData === 'string' && rawData.length > 0) {
+          processScaleDataChunk(rawData, classicScale.address, classicScale.device?.name);
+        }
+      } catch (e) {}
+    }, 50);
+  }
 };
 
 /**
@@ -1026,6 +1036,10 @@ const clearClassicScaleState = (force: boolean = false) => {
   if (pollIntervalHandle) {
     clearInterval(pollIntervalHandle);
     pollIntervalHandle = null;
+  }
+  if (scalePollInterval) {
+    clearInterval(scalePollInterval);
+    scalePollInterval = null;
   }
   if (bleFallbackActiveAddress) {
     try {

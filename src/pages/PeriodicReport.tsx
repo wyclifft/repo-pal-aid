@@ -272,8 +272,8 @@ export default function PeriodicReport() {
     setLoading(false);
   };
 
-  const totalWeight = reportData.reduce((sum, item) => sum + (item.total_weight || 0), 0);
-  const totalCollections = reportData.reduce((sum, item) => sum + (item.collection_count || 0), 0);
+  const totalWeight = reportData.reduce((sum, item) => sum + (Number(item.total_weight) || 0), 0);
+  const totalCollections = reportData.reduce((sum, item) => sum + (Number(item.collection_count) || 0), 0);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#1e3a8a] via-[#3b82f6] to-[#60a5fa] p-4" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))', paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}>
@@ -414,7 +414,7 @@ export default function PeriodicReport() {
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-semibold">Report Results</h2>
               <div className="text-sm text-muted-foreground">
-                {reportData.length} Farmer{reportData.length !== 1 ? 's' : ''} | {totalCollections} Collection{totalCollections !== 1 ? 's' : ''} | {(Math.floor(totalWeight * 10) / 10).toFixed(1)} {weightUnit} Total
+                {reportData.length} Farmer{reportData.length !== 1 ? 's' : ''} | {totalCollections} Collection{totalCollections !== 1 ? 's' : ''} | {formatWeight(totalWeight)} {weightUnit} Total
               </div>
             </div>
             <div className="overflow-x-auto">
