@@ -414,8 +414,8 @@ export const TransactionReceipt = ({
     }));
 
     const isStoreOrAI = isStore(transtype, data.isMilkFormat) || isAI(transtype);
-    // When reprinting a recent receipt for Store/AI, limit to 1 copy regardless of store_print_copies > 1
-    const effectivePrintCopies = (reprintedAt && isStoreOrAI) ? 1 : printCopies;
+    // Reprints should produce only 1 copy regardless of configured printCopies > 1
+    const effectivePrintCopies = reprintedAt ? 1 : printCopies;
 
     for (let copy = 0; copy < effectivePrintCopies; copy++) {
       let result: { success: boolean; error?: string };
@@ -486,7 +486,7 @@ export const TransactionReceipt = ({
       }
       
       if (copy < effectivePrintCopies - 1) {
-        await new Promise(resolve => setTimeout(resolve, 1500));
+        await new Promise(resolve => setTimeout(resolve, 3000));
       }
     }
     

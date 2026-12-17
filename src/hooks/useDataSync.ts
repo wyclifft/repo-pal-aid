@@ -302,42 +302,6 @@ export const useDataSync = () => {
           console.warn(`[SYNC] Collision retry failed for ${receipt.reference_no}:`, retryErr);
         }
       }
-              // Refresh cumulative
-              try {
-                const cleanFarmerId = String(receipt.farmer_id || '').replace(/^#/, '').trim();
-                const routeForRefresh = String(receipt.route || '').trim();
-                const seasonForRefresh = String(receipt.season_code || '').trim();
-                let cloudCumulative = (retryResult as any)?.cumulative_weight;
-                let cloudByProduct = (retryResult as any)?.by_product;
-
-                if (cloudCumulative !== undefined) {
-                  const freshByProduct = (cloudByProduct || []).map((p: any) => ({
-                    icode: String(p.icode || '').trim().toUpperCase(),
-                    product_name: String(p.product_name || p.icode || ''),
-                    weight: Number(p.weight) || 0,
-                  }));
-                  // v2.12.36: Respect cumulative route filter setting
-                  const effectiveRoute = getCumulativeRoute(routeForRefresh);
-                  await updateFarmerCumulative(cleanFarmerId, Number(cloudCumulative), true, freshByProduct, effectiveRoute, seasonForRefresh || undefined, { transrefno: newRef, verifySource: 'W2:collision-retry' });
-                }
-              } catch {}
-              if (useNativeStorage) {
-                const normRef = (receipt.reference_no || '').trim().toUpperCase();
-                console.log(`[SYNC] Mark native synced (COLLISION RETRY SUCCESS): ${normRef}`);
-                await markNativeRecordSynced(normRef);
-              }
-              if (receipt.orderId && typeof receipt.orderId === 'number') {
-                try { await markReceiptSynced(receipt.orderId); } catch {}
-              }
-              handleItemSyncedRealtime(receipt);
-              return { success: true };
-            }
-          }
-        } catch (retryErr) {
-          console.error(`[ERROR] Collision retry failed:`, retryErr);
-        }
-        return { success: false };
-      }
 
       if (result.success) {
         // v2.12.26: SUCCESS path. We MUST delete the local row to drop the

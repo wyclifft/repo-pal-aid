@@ -2314,11 +2314,19 @@ const centerText = (text: string, width: number): string => {
   return ' '.repeat(left) + text + ' '.repeat(right);
 };
 
-// Helper to format label:value with proper alignment
+// Helper to format label:value with right-aligned numeric/total values
 const formatLine = (label: string, value: string, width: number): string => {
   const maxValueLen = width - label.length - 1;
   const truncatedValue = value.length > maxValueLen ? value.substring(0, maxValueLen) : value;
   return label + truncatedValue.padStart(width - label.length);
+};
+
+// Helper to format metadata label:value with left-aligned values starting at col 11 (padded to 10 chars)
+const formatLeftLine = (label: string, value: string, width: number = 32): string => {
+  const labelStr = label.length < 10 ? label.padEnd(10) : label;
+  const maxValueLen = width - labelStr.length;
+  const truncatedValue = value.length > maxValueLen ? value.substring(0, maxValueLen) : value;
+  return labelStr + truncatedValue;
 };
 
 export const printReceipt = async (data: {
@@ -2442,13 +2450,13 @@ export const printReceipt = async (data: {
     receipt += centerText(data.receiptTitle || 'CUSTOMER DELIVERY RECEIPT', W) + '\n';
     receipt += sep + '\n';
 
-    receipt += formatLine('MNO       ', '#' + data.farmerId, W) + '\n';
-    receipt += formatLine('Name      ', data.farmerName, W) + '\n';
-    receipt += formatLine('Ref       ', data.uploadRefNo || '', W) + '\n';
-    receipt += formatLine('Date      ', formattedDate + ' ' + formattedTime, W) + '\n';
+    receipt += formatLeftLine('MNO', '#' + data.farmerId, W) + '\n';
+    receipt += formatLeftLine('Name', data.farmerName, W) + '\n';
+    receipt += formatLeftLine('Ref', data.uploadRefNo || '', W) + '\n';
+    receipt += formatLeftLine('Date', formattedDate + ' ' + formattedTime, W) + '\n';
 
     if (showProduct && data.productName) {
-      receipt += formatLine('Product   ', data.productName, W) + '\n';
+      receipt += formatLeftLine('Product', data.productName, W) + '\n';
     }
     receipt += sep + '\n';
 
@@ -2474,24 +2482,24 @@ export const printReceipt = async (data: {
       const locValue = data.locationCode && data.locationName
         ? `${data.locationCode} - ${data.locationName}`
         : (data.locationCode || data.locationName || '');
-      receipt += formatLine('Loc       ', locValue, W) + '\n';
+      receipt += formatLeftLine('Location', locValue, W) + '\n';
     }
     const routeVal = data.memberRoute || data.route || '';
     const routeLabel = data.routeLabel || 'Mem.Route';
-    receipt += formatLine((routeLabel.length <= 10 ? routeLabel.padEnd(10) : routeLabel), routeVal, W) + '\n';
-    receipt += formatLine('Clerk     ', data.collectorName, W) + '\n';
+    receipt += formatLeftLine(routeLabel, routeVal, W) + '\n';
+    receipt += formatLeftLine('Clerk', data.collectorName, W) + '\n';
     if (data.deliveredBy && data.deliveredBy !== 'owner') {
-      receipt += formatLine('Delivered ', data.deliveredBy, W) + '\n';
+      receipt += formatLeftLine('Delivered', data.deliveredBy, W) + '\n';
     }
 
     const periodLabel = data.periodLabel || 'Session';
-    receipt += formatLine((periodLabel.length <= 10 ? periodLabel.padEnd(10) : periodLabel), data.session || '', W) + '\n';
+    receipt += formatLeftLine(periodLabel, data.session || '', W) + '\n';
     receipt += sep + '\n';
 
     if (data.reprintedAt) {
       const rpDate = data.reprintedAt.toLocaleDateString('en-CA');
       const rpTime = data.reprintedAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-      receipt += formatLine('Reprinted on', rpDate + ' ' + rpTime, W) + '\n';
+      receipt += formatLeftLine('Reprinted on', rpDate + ' ' + rpTime, W) + '\n';
       receipt += sep + '\n';
     }
   }
@@ -2602,10 +2610,10 @@ export const printStoreAIReceipt = async (data: {
   
   receipt += centerText(companyName, W) + '\n';
   receipt += centerText(receiptTitle, W) + '\n';
-  receipt += formatLine('MNO       ', '#' + data.memberId, W) + '\n';
-  receipt += formatLine('Name      ', data.memberName, W) + '\n';
-  receipt += formatLine('Ref       ', data.uploadRefNo || '', W) + '\n';
-  receipt += formatLine('Date      ', formattedDate + ' ' + formattedTime, W) + '\n';
+  receipt += formatLeftLine('MNO', '#' + data.memberId, W) + '\n';
+  receipt += formatLeftLine('Name', data.memberName, W) + '\n';
+  receipt += formatLeftLine('Ref', data.uploadRefNo || '', W) + '\n';
+  receipt += formatLeftLine('Date', formattedDate + ' ' + formattedTime, W) + '\n';
   receipt += sep + '\n';
   receipt += itemsText;
   receipt += sep + '\n';
@@ -2613,11 +2621,11 @@ export const printStoreAIReceipt = async (data: {
   receipt += formatLine('Total[KES]', totalStr, W) + '\n';
   if (data.memberRoute) {
     const routeLabel = data.routeLabel || 'Mem.Route';
-    receipt += formatLine((routeLabel.length <= 10 ? routeLabel.padEnd(10) : routeLabel), data.memberRoute, W) + '\n';
+    receipt += formatLeftLine(routeLabel, data.memberRoute, W) + '\n';
   }
-  receipt += formatLine('Clerk     ', data.clerkName, W) + '\n';
+  receipt += formatLeftLine('Clerk', data.clerkName, W) + '\n';
   if (data.deliveredBy && data.deliveredBy !== 'owner') {
-    receipt += formatLine('Del.By    ', data.deliveredBy, W) + '\n';
+    receipt += formatLeftLine('Delivered', data.deliveredBy, W) + '\n';
   }
   // v2.10.81: Force ID NO / SIGN labels flush-left (column 0). Pad each label
   // line to the full printer width so prior right-aligned values cannot bleed

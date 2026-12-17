@@ -226,7 +226,7 @@ export const ReprintModal = ({
           }
           
           if (copy < effectiveCopies - 1) {
-            await new Promise(resolve => setTimeout(resolve, 1500));
+            await new Promise(resolve => setTimeout(resolve, 3000));
           }
         }
       } else {
@@ -241,7 +241,10 @@ export const ReprintModal = ({
 
         const isSellProduce = firstReceipt.transtype === 2;
 
-        for (let copy = 0; copy < printCopies; copy++) {
+        // All receipt reprinting should produce only 1 copy regardless of configured printCopies > 1
+        const effectiveCopies = 1;
+
+        for (let copy = 0; copy < effectiveCopies; copy++) {
           const result = await printReceipt({
             companyName: companyName,
             farmerName: firstReceipt.farmer_name,
@@ -277,12 +280,12 @@ export const ReprintModal = ({
               toast.error(result.error || 'Failed to reprint receipt');
               break;
             }
-          } else if (copy === printCopies - 1) {
-            toast.success(`Receipt reprinted (${printCopies} ${printCopies === 1 ? 'copy' : 'copies'})`);
+          } else if (copy === effectiveCopies - 1) {
+            toast.success(`Receipt reprinted (${effectiveCopies} ${effectiveCopies === 1 ? 'copy' : 'copies'})`);
           }
           
-          if (copy < printCopies - 1) {
-            await new Promise(resolve => setTimeout(resolve, 1500));
+          if (copy < effectiveCopies - 1) {
+            await new Promise(resolve => setTimeout(resolve, 3000));
           }
         }
       }

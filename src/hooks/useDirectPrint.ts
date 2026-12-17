@@ -97,9 +97,9 @@ export const printMilkReceiptDirect = async (
         printSucceeded = true;
       }
 
-      // Delay between copies (2500ms gives time to tear/cut first receipt)
+      // Delay between copies (3000ms delay gives time to tear/cut first receipt)
       if (copy < printCopies - 1) {
-        await new Promise(resolve => setTimeout(resolve, 2500));
+        await new Promise(resolve => setTimeout(resolve, 3000));
       }
     } catch (err) {
       console.warn(`Print copy ${copy + 1} error:`, err);
