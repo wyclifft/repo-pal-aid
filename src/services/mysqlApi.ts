@@ -398,11 +398,11 @@ export const milkCollectionApi = {
   /**
    * Generate next reference number for milk collection
    */
-  getNextReference: async (deviceFingerprint: string) => {
+  getNextReference: async (deviceFingerprint: string, clientFetch: number = 1) => {
     return apiRequest<{ reference_no: string }>('/milk-collection/next-reference', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device_fingerprint: deviceFingerprint }),
+      body: JSON.stringify({ device_fingerprint: deviceFingerprint, clientFetch }),
     });
   },
 

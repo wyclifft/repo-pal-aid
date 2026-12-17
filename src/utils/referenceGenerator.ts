@@ -333,12 +333,14 @@ export const generateOfflineReference = async (clientFetch?: number, transaction
   return withLock(async () => {
     const devcode = localStorage.getItem('devcode');
 
-    // Robust cache-first resolution for clientFetch (non-blocking, offline-safe):
+    // Strict resolution for effectiveClientFetch to category codes: 1=Milk, 2=Sell, 5=Store, 6=AI
     let effectiveClientFetch = clientFetch;
-    if (transactionType === 'ai' && (!effectiveClientFetch || effectiveClientFetch === 3)) {
+    if (transactionType === 'ai' || effectiveClientFetch === 3 || effectiveClientFetch === 6) {
       effectiveClientFetch = 6;
-    } else if (transactionType === 'store' && (!effectiveClientFetch || effectiveClientFetch === 2)) {
+    } else if (transactionType === 'store' || (effectiveClientFetch === 2 && transactionType === 'store') || effectiveClientFetch === 5) {
       effectiveClientFetch = 5;
+    } else if (transactionType === 'milk' || effectiveClientFetch === 1) {
+      effectiveClientFetch = 1;
     }
 
     if (effectiveClientFetch === undefined || effectiveClientFetch === null) {
@@ -347,7 +349,8 @@ export const generateOfflineReference = async (clientFetch?: number, transaction
         if (activeSessionData) {
           const parsed = JSON.parse(activeSessionData);
           if (parsed?.route?.clientFetch !== undefined && parsed?.route?.clientFetch !== null) {
-            effectiveClientFetch = Number(parsed.route.clientFetch);
+            const rawCF = Number(parsed.route.clientFetch);
+            effectiveClientFetch = rawCF === 3 ? 6 : (rawCF === 2 && transactionType === 'store' ? 5 : rawCF);
           }
         }
       } catch {}
@@ -355,13 +358,13 @@ export const generateOfflineReference = async (clientFetch?: number, transaction
       if (effectiveClientFetch === undefined || effectiveClientFetch === null) {
         const cachedCF = localStorage.getItem('store_clientFetch') || localStorage.getItem('ai_clientFetch') || localStorage.getItem('milk_clientFetch');
         if (cachedCF) {
-          effectiveClientFetch = parseInt(cachedCF, 10);
+          const parsedCF = parseInt(cachedCF, 10);
+          effectiveClientFetch = parsedCF === 3 ? 6 : (parsedCF === 2 && transactionType === 'store' ? 5 : parsedCF);
         }
       }
 
-      // Final non-blocking fallback (prevents ever blocking offline users)
       if (effectiveClientFetch === undefined || effectiveClientFetch === null) {
-        effectiveClientFetch = 1;
+        effectiveClientFetch = transactionType === 'ai' ? 6 : (transactionType === 'store' ? 5 : 1);
       }
     }
 

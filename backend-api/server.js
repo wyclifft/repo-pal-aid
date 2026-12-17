@@ -1922,9 +1922,25 @@ const handleRequest = async (req, res) => {
           }, 400);
         }
 
-        // Get the last transaction number for THIS DEVICE with row lock
+        // Strict category code resolution: reads clientFetch, transtype, Transtype, or iTransType
+        let rawClientFetch = body.clientFetch ?? body.transtype ?? body.Transtype ?? body.iTransType;
+        if (body.transactionType === 'store') rawClientFetch = 5;
+        else if (body.transactionType === 'ai') rawClientFetch = 6;
+        else if (body.transactionType === 'sell') rawClientFetch = 2;
+        else if (body.transactionType === 'milk') rawClientFetch = 1;
+        else if (rawClientFetch === undefined || rawClientFetch === null) rawClientFetch = body.transactionType;
+
+        const clientFetch = parseInt(String(rawClientFetch), 10);
+        if (isNaN(clientFetch) || ![1, 2, 5, 6].includes(clientFetch)) {
+          return sendJSON(res, {
+            success: false,
+            error: 'Invalid or missing transaction type code. Must be 1 (Milk), 2 (Sell), 5 (Store), or 6 (AI).'
+          }, 400);
+        }
+
+        // Get the last transaction number for THIS DEVICE with row lock using numeric tail sort
         const [lastTransRows] = await connection.query(
-          'SELECT transrefno FROM transactions WHERE transrefno LIKE ? ORDER BY transrefno DESC LIMIT 1 FOR UPDATE',
+          'SELECT transrefno FROM transactions WHERE transrefno LIKE ? ORDER BY CAST(RIGHT(transrefno, 8) AS UNSIGNED) DESC LIMIT 1 FOR UPDATE',
           [`${devcode}%`]
         );
 
@@ -1932,15 +1948,15 @@ const handleRequest = async (req, res) => {
 
         if (lastTransRows.length > 0) {
           const lastRef = lastTransRows[0].transrefno;
-          // Extract trnid using last 8 digits to avoid clientFetch corruption
+          // Extract trnid using last 8 digits
           const lastNumber = parseInt(lastRef.slice(-8), 10);
           if (!isNaN(lastNumber)) {
             nextTrnId = lastNumber + 1;
           }
         }
 
-        // Generate reference: devcode + 8-digit trnid padded
-        const transrefno = `${devcode}${String(nextTrnId).padStart(8, '0')}`;
+        // Generate 13-character reference: devcode + clientFetch + 8-digit trnid padded
+        const transrefno = `${devcode}${clientFetch}${String(nextTrnId).padStart(8, '0')}`;
 
         // Update trnid in devSettings
         await connection.query(
@@ -1994,10 +2010,26 @@ const handleRequest = async (req, res) => {
             error: 'Device has no assigned devcode' 
           }, 400);
         }
+
+        // Strict category code resolution: reads clientFetch, transtype, Transtype, or iTransType
+        let rawClientFetch = body.clientFetch ?? body.transtype ?? body.Transtype ?? body.iTransType;
+        if (body.transactionType === 'store') rawClientFetch = 5;
+        else if (body.transactionType === 'ai') rawClientFetch = 6;
+        else if (body.transactionType === 'sell') rawClientFetch = 2;
+        else if (body.transactionType === 'milk') rawClientFetch = 1;
+        else if (rawClientFetch === undefined || rawClientFetch === null) rawClientFetch = body.transactionType;
+
+        const clientFetch = parseInt(String(rawClientFetch), 10);
+        if (isNaN(clientFetch) || ![1, 2, 5, 6].includes(clientFetch)) {
+          return sendJSON(res, {
+            success: false,
+            error: 'Invalid or missing transaction type code. Must be 1 (Milk), 2 (Sell), 5 (Store), or 6 (AI).'
+          }, 400);
+        }
         
-        // CRITICAL: Get the highest transaction number with row lock to prevent duplicates
+        // CRITICAL: Get the highest transaction number with row lock using numeric tail sort
         const [lastTransRows] = await connection.query(
-          'SELECT transrefno FROM transactions WHERE transrefno LIKE ? ORDER BY transrefno DESC LIMIT 1 FOR UPDATE',
+          'SELECT transrefno FROM transactions WHERE transrefno LIKE ? ORDER BY CAST(RIGHT(transrefno, 8) AS UNSIGNED) DESC LIMIT 1 FOR UPDATE',
           [`${devcode}%`]
         );
         
@@ -2005,7 +2037,7 @@ const handleRequest = async (req, res) => {
         
         if (lastTransRows.length > 0) {
           const lastRef = lastTransRows[0].transrefno;
-          // Extract trnid using last 8 digits to avoid clientFetch corruption
+          // Extract trnid using last 8 digits
           const lastNumber = parseInt(lastRef.slice(-8), 10);
           if (!isNaN(lastNumber)) {
             startNumber = lastNumber + 1;
@@ -2014,8 +2046,8 @@ const handleRequest = async (req, res) => {
         
         const endNumber = startNumber + batchSize;
         
-        // DUPLICATE PREVENTION: Insert a placeholder record at the end of the batch
-        const placeholderRefNo = `${devcode}${String(endNumber - 1).padStart(8, '0')}`;
+        // DUPLICATE PREVENTION: Insert a 13-character placeholder record at the end of the batch
+        const placeholderRefNo = `${devcode}${clientFetch}${String(endNumber - 1).padStart(8, '0')}`;
         
         await connection.query(
           `INSERT INTO transactions (
@@ -2336,6 +2368,53 @@ const handleRequest = async (req, res) => {
             const productCode = body.product_code || '';
             const deliveredBy = body.delivered_by || 'owner';
             const milkSessionId = body.milk_session_id || '';
+
+            // Multi-field pre-insert idempotency lookup to prevent duplicate records
+            try {
+              const [deliveryMatches] = await conn.query(
+                `SELECT ID, transrefno, Uploadrefno, UploadBatchTotal
+                 FROM transactions
+                 WHERE ccode = ?
+                   AND memberno = ?
+                   AND transdate = ?
+                   AND session = ?
+                   AND ABS(weight - ?) < 0.01
+                   AND deviceserial = ?
+                   AND transtime = ?
+                 LIMIT 1`,
+                [
+                  ccode,
+                  cleanFarmerId,
+                  transdate,
+                  normalizedSession,
+                  toNumOrZero(body.weight),
+                  deviceserial,
+                  transtime
+                ]
+              );
+
+              if (deliveryMatches.length > 0) {
+                const matchedDelivery = deliveryMatches[0];
+                console.log(`ℹ️ Pre-insert idempotency match found (Row ID ${matchedDelivery.ID}, ref ${matchedDelivery.transrefno}). Returning existing record.`);
+                const cumulativeData = await getFarmerCumulativeStats(conn, ccode, cleanFarmerId, body.route, transdate, orgtype, body.season_code);
+
+                return {
+                  success: true,
+                  accepted: true,
+                  duplicate: true,
+                  reference_no: matchedDelivery.transrefno,
+                  uploadrefno: matchedDelivery.Uploadrefno || attemptUploadrefno,
+                  upload_batch_total: matchedDelivery.UploadBatchTotal !== null ? matchedDelivery.UploadBatchTotal : uploadBatchTotal,
+                  backend_id: matchedDelivery.ID,
+                  cumulative_weight: cumulativeData?.cumulative_weight,
+                  by_product: cumulativeData?.by_product,
+                  isNew: false,
+                  message: 'Record already exists (idempotent pre-insert match)'
+                };
+              }
+            } catch (preCheckErr) {
+              console.warn('⚠️ Pre-insert idempotency lookup exception:', preCheckErr?.message || preCheckErr);
+            }
 
             const [result] = await conn.query(
               `INSERT INTO transactions
@@ -4419,7 +4498,7 @@ if (path === '/api/sales' && method === 'POST') {
             const [lastRefRows] = await pool.query(
               `SELECT transrefno FROM transactions
                  WHERE transrefno LIKE ?
-                 ORDER BY transrefno DESC LIMIT 1`,
+                 ORDER BY CAST(RIGHT(transrefno, 8) AS UNSIGNED) DESC LIMIT 1`,
               [`${deviceData.devcode}%`]
             );
             if (lastRefRows.length > 0 && lastRefRows[0].transrefno) {
@@ -4590,7 +4669,7 @@ if (path === '/api/sales' && method === 'POST') {
           const [lastRefRows] = await pool.query(
             `SELECT transrefno FROM transactions 
              WHERE transrefno LIKE ? 
-             ORDER BY transrefno DESC LIMIT 1`,
+             ORDER BY CAST(RIGHT(transrefno, 8) AS UNSIGNED) DESC LIMIT 1`,
             [`${deviceData.devcode}%`]
           );
           if (lastRefRows.length > 0 && lastRefRows[0].transrefno) {

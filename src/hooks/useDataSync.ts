@@ -270,39 +270,38 @@ export const useDataSync = () => {
 
       console.log(`[SYNC] RESPONSE for ${receipt.reference_no}: success=${result.success}`, result.error || '');
 
-      // Handle REFERENCE_COLLISION
+      // Rule #1: Reference Immutability. Preserve captured reference_no permanently.
       if (!result.success && (result as any).collision) {
-        console.warn(`[SYNC] Reference collision for ${receipt.reference_no}, requesting authoritative ref from backend...`);
+        console.warn(`[SYNC] Reference collision for ${receipt.reference_no}; attempting authoritative verify/retry with original reference...`);
         try {
-          const { syncOfflineCounter, generateOfflineReference } = await import('@/utils/referenceGenerator');
-          let newRef: string | null = null;
-          try {
-            const nextRefResp = await mysqlApi.milkCollection.getNextReference(deviceFingerprint);
-            const backendRef = (nextRefResp.data?.reference_no || '').trim();
-            if (backendRef) {
-              newRef = backendRef;
-              const devcode = localStorage.getItem('devcode') || '';
-              const trnidTail = parseInt(backendRef.slice(-8), 10) || 0;
-              if (devcode && trnidTail > 0) {
-                try { await syncOfflineCounter(devcode, trnidTail); } catch {}
-              }
-            }
-          } catch (refErr) {
-            console.warn('[SYNC] Backend next-reference failed, falling back to local:', refErr);
-          }
-          if (!newRef) newRef = await generateOfflineReference();
-
-          if (newRef) {
-            console.log(`[SYNC] Retrying with new reference: ${newRef} (was: ${receipt.reference_no})`);
+          const verifyResult = await mysqlApi.milkCollection.getByReference(receipt.reference_no);
+          if (verifyResult) {
+            console.log(`[SYNC] Authoritative verify SUCCESS: ${receipt.reference_no} already on server.`);
+            result = {
+              success: true,
+              accepted: true,
+              duplicate: true,
+              reference_no: receipt.reference_no,
+              backend_id: (verifyResult as any).id || (verifyResult as any).ID,
+            } as any;
+          } else {
+            console.log(`[SYNC] Retrying with IMMUTABLE original reference: ${receipt.reference_no}`);
             const retryResult = await mysqlApi.milkCollection.create({
               ...receipt,
-              reference_no: newRef,
+              reference_no: receipt.reference_no,
               session: normalizedSession,
               device_fingerprint: deviceFingerprint,
               farmer_id: String(receipt.farmer_id || '').replace(/^#/, '').trim(),
-              transdate: receipt.transdate, // v2.12.60: Forward explicit local date
+              transdate: receipt.transdate,
             });
             if (retryResult.success) {
+              result = retryResult as any;
+            }
+          }
+        } catch (retryErr) {
+          console.warn(`[SYNC] Collision retry failed for ${receipt.reference_no}:`, retryErr);
+        }
+      }
               // Refresh cumulative
               try {
                 const cleanFarmerId = String(receipt.farmer_id || '').replace(/^#/, '').trim();
