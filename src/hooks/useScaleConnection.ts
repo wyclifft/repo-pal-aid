@@ -125,6 +125,8 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
   const [lastRawWeight, setLastRawWeight] = useState(0);
   const stableReadingsRef = useRef<number[]>([]);
   const lastStableWeightRef = useRef<number | null>(null);
+  const deviatingCountRef = useRef<number>(0);
+  const deviatingStartTimeRef = useRef<number>(0);
   const stableTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
   // Get settings
@@ -231,6 +233,8 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
       setStableReadingProgress(newWeight === 0 ? 0 : 100);
       stableReadingsRef.current = [];
       lastStableWeightRef.current = newWeight;
+      deviatingCountRef.current = 0;
+      deviatingStartTimeRef.current = 0;
       dispatchStabilityChange(true, roundedWeight);
       return;
     }
@@ -240,11 +244,27 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
       const quantizedWeight = roundWeight(newWeight, 1);
       const stepThresh = isTwoDecimalScale() ? 0.02 : STABLE_READING_THRESHOLD;
 
-      // INSTANT FLICKER DETECTOR: If new weight deviates from last stable weight, lock capture.
+      // FLICKER DETECTOR: If new weight deviates from last stable weight, check if it's a transient glitch.
       const isFlickering = lastStableWeightRef.current !== null &&
         Math.abs(quantizedWeight - lastStableWeightRef.current) > (isTwoDecimalScale() ? 0.02 : 0.08);
 
       if (isFlickering) {
+        const now = Date.now();
+        if (deviatingStartTimeRef.current === 0) {
+          deviatingStartTimeRef.current = now;
+        }
+        deviatingCountRef.current += 1;
+
+        // Transient glitch guard: require at least 2 consecutive deviating readings or >= 80ms window before clearing locked stable weight
+        const elapsedMs = now - deviatingStartTimeRef.current;
+        if (deviatingCountRef.current < 2 && elapsedMs < 80) {
+          console.log(`🛡️ [BT][glitch-guard] Suppressed transient reading glitch: ${newWeight} kg (last stable: ${lastStableWeightRef.current} kg, count: ${deviatingCountRef.current})`);
+          return;
+        }
+
+        // Confirmed true weight change: unlock capture state
+        deviatingCountRef.current = 0;
+        deviatingStartTimeRef.current = 0;
         lastStableWeightRef.current = null;
         stableReadingsRef.current = [quantizedWeight];
         updateWaitingState(true);
@@ -252,6 +272,10 @@ export const useScaleConnection = ({ onWeightChange, onEntryTypeChange }: UseSca
         dispatchStabilityChange(false, quantizedWeight);
         return;
       }
+
+      // Reading returned to stable range — reset transient deviation tracker
+      deviatingCountRef.current = 0;
+      deviatingStartTimeRef.current = 0;
 
       // Detect step changes and flush previous readings immediately
       const lastReading = stableReadingsRef.current.length > 0 ? stableReadingsRef.current[stableReadingsRef.current.length - 1] : null;
