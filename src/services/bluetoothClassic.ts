@@ -604,61 +604,69 @@ const processScaleDataChunk = (rawData: string, address?: string, deviceName?: s
 
   lastDataReceivedTime = Date.now();
 
-  // Fast-path: try parsing rawData directly (instant for full 17-byte frames)
-  const directWeight = parseSerialWeightData(rawData);
-  if (directWeight !== null) {
-    serialBuffer = '';
-    console.log(`⚖️ [BT][scale] Parsed valid weight (direct): ${directWeight} kg`);
-    broadcastScaleWeightUpdate(directWeight, 'Classic-SPP');
-    if (activeOnWeightUpdateCallback) {
-      try {
-        activeOnWeightUpdateCallback(directWeight);
-      } catch (callbackError) {}
-    }
-    return;
-  }
-
   // Accumulate serial stream buffer with strict size limit to prevent stale history backlog
   serialBuffer += rawData;
-  if (serialBuffer.length > 256) {
-    serialBuffer = serialBuffer.slice(-128);
+  if (serialBuffer.length > 512) {
+    serialBuffer = serialBuffer.slice(-256);
   }
 
-  const weight = parseSerialWeightData(serialBuffer);
-  if (weight !== null) {
-    serialBuffer = '';
-    console.log(`⚖️ [BT][scale] Parsed valid weight (buffer): ${weight} kg`);
-    broadcastScaleWeightUpdate(weight, 'Classic-SPP');
-    if (activeOnWeightUpdateCallback) {
-      try {
-        activeOnWeightUpdateCallback(weight);
-      } catch (callbackError) {}
-    }
-    return;
-  }
-
-  // Fallback delimiter splitting: prioritize the most recent line
-  const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]|(?=(?:ST|US|OL|QT|GS|NT|GW|NW|WW|GROSS|NET)\b)/i;
+  // Enforce frame delimiter splitting (splitting on \r, \n, =, ;, \x02, \x03, \x00)
+  const FRAME_DELIMITER_REGEX = /[\r\n=\x02\x03\x00;]/;
   if (FRAME_DELIMITER_REGEX.test(serialBuffer)) {
-    const lines = serialBuffer.split(FRAME_DELIMITER_REGEX);
-    let latestWeight: number | null = null;
+    const lines = serialBuffer.split(/[\r\n=\x02\x03\x00;]+/);
+    let pendingTail = '';
+
+    // If the last character of rawData is not a frame delimiter, retain the trailing incomplete fragment
+    if (!FRAME_DELIMITER_REGEX.test(rawData.slice(-1))) {
+      pendingTail = lines.pop() || '';
+    }
+
+    let latestParsed: number | null = null;
     for (let i = lines.length - 1; i >= 0; i--) {
       const cleanLine = lines[i].trim();
       if (!cleanLine) continue;
       const parsed = parseSerialWeightData(cleanLine);
       if (parsed !== null) {
-        latestWeight = parsed;
+        latestParsed = parsed;
         break;
       }
     }
 
-    if (latestWeight !== null) {
-      serialBuffer = '';
-      console.log(`⚖️ [BT][scale] Parsed valid weight (latest line): ${latestWeight} kg`);
-      broadcastScaleWeightUpdate(latestWeight, 'Classic-SPP');
+    // Check if pendingTail itself forms a complete parseable weight frame
+    if (pendingTail.trim()) {
+      const cleanTail = pendingTail.trim();
+      const tailParsed = parseSerialWeightData(cleanTail);
+      if (tailParsed !== null) {
+        latestParsed = tailParsed;
+        pendingTail = '';
+      }
+    }
+
+    serialBuffer = pendingTail;
+
+    if (latestParsed !== null) {
+      console.log(`⚖️ [BT][scale] Parsed valid weight (framed): ${latestParsed} kg`);
+      broadcastScaleWeightUpdate(latestParsed, 'Classic-SPP');
       if (activeOnWeightUpdateCallback) {
         try {
-          activeOnWeightUpdateCallback(latestWeight);
+          activeOnWeightUpdateCallback(latestParsed);
+        } catch (callbackError) {}
+      }
+      return;
+    }
+  }
+
+  // Fallback: Check if serialBuffer as a whole forms a valid parseable weight
+  const cleanBuffer = serialBuffer.trim();
+  if (cleanBuffer) {
+    const weight = parseSerialWeightData(cleanBuffer);
+    if (weight !== null) {
+      serialBuffer = '';
+      console.log(`⚖️ [BT][scale] Parsed valid weight (buffer): ${weight} kg`);
+      broadcastScaleWeightUpdate(weight, 'Classic-SPP');
+      if (activeOnWeightUpdateCallback) {
+        try {
+          activeOnWeightUpdateCallback(weight);
         } catch (callbackError) {}
       }
     }

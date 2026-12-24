@@ -460,16 +460,21 @@ export const parseScaleWeightText = (text: string): number | null => {
   const netMatch = text.match(NET_WEIGHT_REGEX);
   if (netMatch) {
     const isNegative = netMatch[1] === '-';
-    let weight = parseFloat(netMatch[2]);
+    const rawNum = netMatch[2];
     const unit = netMatch[3]?.toLowerCase();
-    if (unit === 'g') weight = weight / 1000;
-    else if (unit === 'lb') weight = weight * 0.453592;
-    else if (unit === 'oz') weight = weight * 0.0283495;
-    if (isNegative) weight = -weight;
+    const hasDecimal = rawNum.includes('.');
+    // Strict incomplete-number guard: require explicit unit or decimal point for non-zero numbers
+    if (unit || hasDecimal) {
+      let weight = parseFloat(rawNum);
+      if (unit === 'g') weight = weight / 1000;
+      else if (unit === 'lb') weight = weight * 0.453592;
+      else if (unit === 'oz') weight = weight * 0.0283495;
+      if (isNegative) weight = -weight;
 
-    if (!isNaN(weight) && weight >= -50 && weight < 1000) {
-      lastNetWeightTimestamp = Date.now();
-      return weight;
+      if (!isNaN(weight) && weight >= -50 && weight < 1000) {
+        lastNetWeightTimestamp = Date.now();
+        return weight;
+      }
     }
   }
 
@@ -488,15 +493,19 @@ export const parseScaleWeightText = (text: string): number | null => {
     const grossMatch = text.match(GROSS_WEIGHT_REGEX);
     if (grossMatch) {
       const isNegative = grossMatch[1] === '-';
-      let weight = parseFloat(grossMatch[2]);
+      const rawNum = grossMatch[2];
       const unit = grossMatch[3]?.toLowerCase();
-      if (unit === 'g') weight = weight / 1000;
-      else if (unit === 'lb') weight = weight * 0.453592;
-      else if (unit === 'oz') weight = weight * 0.0283495;
-      if (isNegative) weight = -weight;
+      const hasDecimal = rawNum.includes('.');
+      if (unit || hasDecimal) {
+        let weight = parseFloat(rawNum);
+        if (unit === 'g') weight = weight / 1000;
+        else if (unit === 'lb') weight = weight * 0.453592;
+        else if (unit === 'oz') weight = weight * 0.0283495;
+        if (isNegative) weight = -weight;
 
-      if (!isNaN(weight) && weight >= -50 && weight < 1000) {
-        return weight;
+        if (!isNaN(weight) && weight >= -50 && weight < 1000) {
+          return weight;
+        }
       }
     }
   }
@@ -504,29 +513,37 @@ export const parseScaleWeightText = (text: string): number | null => {
   // PRIORITY 2: Negative/Positive signed weight format (e.g. "-  0002.60kg", "+  0002.60kg", "-2.6kg")
   const negativeMatch = text.match(/-\s*(\d+(?:\.\d+)?|\.\d+)\s*(kg|g|lb|oz)?/i);
   if (negativeMatch) {
-    let weight = -parseFloat(negativeMatch[1]);
+    const rawNum = negativeMatch[1];
     const unit = negativeMatch[2]?.toLowerCase();
-    if (unit === 'g') weight = weight / 1000;
-    else if (unit === 'lb') weight = weight * 0.453592;
-    else if (unit === 'oz') weight = weight * 0.0283495;
+    const hasDecimal = rawNum.includes('.');
+    if (unit || hasDecimal) {
+      let weight = -parseFloat(rawNum);
+      if (unit === 'g') weight = weight / 1000;
+      else if (unit === 'lb') weight = weight * 0.453592;
+      else if (unit === 'oz') weight = weight * 0.0283495;
 
-    if (!isNaN(weight) && weight >= -50 && weight < 1000) {
-      return weight;
+      if (!isNaN(weight) && weight >= -50 && weight < 1000) {
+        return weight;
+      }
     }
   }
 
   const positiveMatch = text.match(/\+\s*(\d+(?:\.\d+)?|\.\d+)\s*(kg|g|lb|oz)?/i);
   if (positiveMatch) {
-    let weight = parseFloat(positiveMatch[1]);
+    const rawNum = positiveMatch[1];
     const unit = positiveMatch[2]?.toLowerCase();
-    if (unit === 'g') weight = weight / 1000;
-    else if (unit === 'lb') weight = weight * 0.453592;
-    else if (unit === 'oz') weight = weight * 0.0283495;
+    const hasDecimal = rawNum.includes('.');
+    if (unit || hasDecimal) {
+      let weight = parseFloat(rawNum);
+      if (unit === 'g') weight = weight / 1000;
+      else if (unit === 'lb') weight = weight * 0.453592;
+      else if (unit === 'oz') weight = weight * 0.0283495;
 
-    if (!isNaN(weight) && weight >= -50 && weight < 1000) {
-      const minZero = isTwoDecimalScale() ? 0.02 : 0.1;
-      if (weight >= 0 && weight < minZero) return 0;
-      return weight;
+      if (!isNaN(weight) && weight >= -50 && weight < 1000) {
+        const minZero = isTwoDecimalScale() ? 0.02 : 0.1;
+        if (weight >= 0 && weight < minZero) return 0;
+        return weight;
+      }
     }
   }
 

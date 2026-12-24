@@ -1,4 +1,11 @@
 // Shared app version constant — update here and in android/app/build.gradle
+// v2.12.112: CLASSIC BLUETOOTH SERIAL STREAM FRAMING & WEIGHT READING FLICKER FIX.
+//   - Fixed Bluetooth scale weight reading flickering (e.g. 74.4 kg jumping to 7 kg -> 4.4 kg -> 74.4 kg) caused by RFCOMM packet fragmentation.
+//   - Eliminated unbuffered fast-path parsing (`parseSerialWeightData(rawData)`) in `bluetoothClassic.ts` that prematurely wiped stream buffers.
+//   - Enforced stream buffer accumulation and complete delimiter frame extraction (splitting on `\r`, `\n`, `=`, `;`, `\x02`, `\x03`, `\x00`) with trailing line fragment preservation.
+//   - Enforced strict unit/decimal validation in `parseScaleWeightText` in `bluetooth.ts`, rejecting bare integer fragments like `+0007` without explicit units or decimal points.
+//   - Implemented a 2-reading / 80ms transient glitch guard in `useScaleConnection.ts` to suppress stability toggles and UI flicker during stream fragments.
+//
 // v2.12.111: PERIODIC REPORT TOTAL WEIGHT NAN FIX.
 //   - Fixed Periodic Report summary header displaying 'NaN kg Total' when total_weight fields arrive as strings from MySQL/IndexedDB JSON responses.
 //   - Enforced explicit Number(...) casting for item.total_weight and item.collection_count during reduce calculation in PeriodicReport.tsx.
@@ -1444,8 +1451,8 @@
 //   - Fixed online duplicate lookup in `BuyProduceScreen.tsx` to require exact session matches and removed erroneous `collections[0]` fallback.
 //   - Fixed 24-hour midnight formatting in `SessionSelector.tsx` so `24:00` renders as `12:00 AM` instead of `12:00 PM`.
 //
-export const APP_VERSION = '2.12.111';
-export const APP_VERSION_CODE = 262;
+export const APP_VERSION = '2.12.112';
+export const APP_VERSION_CODE = 263;
 
 
 // Short slug embedded in the built APK filename (see android/app/build.gradle).
