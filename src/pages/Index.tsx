@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { formatWeight, roundWeight, getZeroThreshold, isTwoDecimalScale } from '@/utils/weightUtils';
 import { useNavigate } from 'react-router-dom';
-import { MoreVertical, AlertTriangle } from 'lucide-react';
+import { MoreVertical, AlertTriangle, ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   AlertDialog,
@@ -16,6 +16,7 @@ import { Dashboard } from '@/components/Dashboard';
 import { BuyProduceScreen } from '@/components/BuyProduceScreen';
 import { SellProduceScreen } from '@/components/SellProduceScreen';
 import { SupervisorTransactions } from '@/components/SupervisorTransactions';
+import { SuperadminDevices } from '@/components/SuperadminDevices';
 import { ReceiptModal } from '@/components/ReceiptModal';
 import { ReprintModal } from '@/components/ReprintModal';
 import { FarmerDashboard } from '@/components/farmer/FarmerDashboard';
@@ -77,11 +78,23 @@ const Index = () => {
   const [showCollection, setShowCollection] = useState(false); // Controls dashboard vs collection view
   const [collectionMode, setCollectionMode] = useState<'buy' | 'sell'>('buy'); // Buy or Sell mode
   const [showSupervisor, setShowSupervisor] = useState(false); // v2.12.17: Supervisor portal
+  const [showSuperadmin, setShowSuperadmin] = useState(false); // Superadmin device management
+  const [superadminOrgType, setSuperadminOrgType] = useState<'C' | 'D' | null>(null);
   const [showUnsavedCapturesDialog, setShowUnsavedCapturesDialog] = useState(false);
 
   // v2.12.19: Handle hardware back button to navigate to Dashboard
   useEffect(() => {
     const handleBackButton = (e: any) => {
+      // If superadmin portal is open, return to choice screen or dashboard
+      if (showSuperadmin) {
+        e.preventDefault();
+        if (superadminOrgType) {
+          setSuperadminOrgType(null);
+        } else {
+          setShowSuperadmin(false);
+        }
+        return;
+      }
       // If supervisor portal is open, back button returns to dashboard
       if (showSupervisor) {
         e.preventDefault();
@@ -98,7 +111,7 @@ const Index = () => {
 
     window.addEventListener('ionBackButton', handleBackButton);
     return () => window.removeEventListener('ionBackButton', handleBackButton);
-  }, [showSupervisor, showCollection]);
+  }, [showSupervisor, showSuperadmin, superadminOrgType, showCollection]);
 
   // Reprint receipts state - now from shared context
   const [reprintModalOpen, setReprintModalOpen] = useState(false);
@@ -2157,7 +2170,7 @@ const Index = () => {
   }
 
   // Show Dashboard first
-  if (!showCollection && !showSupervisor) {
+  if (!showCollection && !showSupervisor && !showSuperadmin) {
     if ((currentUser as any)?.is_farmer) {
       return (
         <FarmerDashboard
@@ -2193,6 +2206,10 @@ const Index = () => {
           onLogout={handleLogout}
           onOpenRecentReceipts={() => setReprintModalOpen(true)}
           onOpenSupervisor={() => setShowSupervisor(true)}
+          onOpenSuperadmin={() => {
+            setSuperadminOrgType(null);
+            setShowSuperadmin(true);
+          }}
           allowZReport={captureMode.allowZReport}
         />
         
@@ -2234,6 +2251,50 @@ const Index = () => {
         </header>
         <main className="flex-1 overflow-y-auto pb-10">
           <SupervisorTransactions />
+        </main>
+      </div>
+    );
+  }
+
+  if (showSuperadmin) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col">
+        <header
+          className="sticky top-0 z-30 flex items-center gap-4 border-b bg-[#26A69A] px-4 text-white shrink-0 shadow-md"
+          style={{
+            paddingTop: 'env(safe-area-inset-top)',
+            height: 'calc(3.5rem + env(safe-area-inset-top))',
+            minHeight: '64px'
+          }}
+        >
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              if (superadminOrgType) {
+                setSuperadminOrgType(null);
+              } else {
+                setShowSuperadmin(false);
+              }
+            }}
+            className="text-white hover:bg-white/10 shrink-0"
+            title="Back"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </Button>
+          <h1 className="text-lg font-bold truncate">
+            {superadminOrgType === 'C'
+              ? 'Superadmin — Coffee'
+              : superadminOrgType === 'D'
+              ? 'Superadmin — Dairy'
+              : 'Superadmin Portal'}
+          </h1>
+        </header>
+        <main className="flex-1 overflow-y-auto pb-10">
+          <SuperadminDevices
+            selectedOrgType={superadminOrgType}
+            onSelectOrgType={setSuperadminOrgType}
+          />
         </main>
       </div>
     );

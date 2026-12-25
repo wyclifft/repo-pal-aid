@@ -436,11 +436,16 @@ export const Login = memo(({ onLogin }: LoginProps) => {
         
         console.log('👤 Role assignment - admin:', userData.admin, 'isAdmin:', isAdmin, 'supervisor mode:', supervisorMode);
         
-        const userWithPassword: AppUser = { 
+        if (userData.superadmin_access_token) {
+          localStorage.setItem('superadmin_token', userData.superadmin_access_token);
+        }
+
+        const userWithPassword: AppUser = {
           ...userData, 
           supervisor: supervisorMode,
           password,
-          role: isAdmin ? 'admin' : 'user'
+          role: isAdmin ? 'admin' : 'user',
+          superadmin_access_token: userData.superadmin_access_token
         };
         
         console.log('👤 Login successful - User data:', {

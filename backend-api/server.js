@@ -178,6 +178,72 @@ const verifyDeviceOwnership = async (deviceserial, userId, conn = pool) => {
   }
 };
 
+/**
+ * Superadmin Access Token Helpers (v2.13.0 secure cryptographic verification)
+ */
+const SUPERADMIN_TOKEN_SECRET = String(process.env.SUPERADMIN_TOKEN_SECRET || '').trim();
+const SUPERADMIN_TOKEN_CONFIGURED = Buffer.byteLength(SUPERADMIN_TOKEN_SECRET, 'utf8') >= 32;
+const SUPERADMIN_TOKEN_TTL_SECONDS = 8 * 60 * 60;
+const encodeTokenPart = (value) => Buffer.from(value)
+  .toString('base64')
+  .replace(/=/g, '')
+  .replace(/\+/g, '-')
+  .replace(/\//g, '_');
+
+const createSuperadminToken = (user, fingerprint) => {
+  if (!SUPERADMIN_TOKEN_CONFIGURED || !fingerprint) return null;
+  const payload = encodeTokenPart(JSON.stringify({
+    sub: String(user.userid).trim(),
+    ccode: norm(user.ccode),
+    deviceFingerprint: String(fingerprint).trim(),
+    exp: Math.floor(Date.now() / 1000) + SUPERADMIN_TOKEN_TTL_SECONDS
+  }));
+  const signedValue = `v1.${payload}`;
+  const signature = crypto.createHmac('sha256', SUPERADMIN_TOKEN_SECRET)
+    .update(signedValue)
+    .digest('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  return `${signedValue}.${signature}`;
+};
+
+const verifySuperadminToken = (token) => {
+  if (!SUPERADMIN_TOKEN_CONFIGURED || typeof token !== 'string' || token.length > 4096) return null;
+  const parts = token.split('.');
+  if (
+    parts.length !== 3 ||
+    parts[0] !== 'v1' ||
+    !/^[A-Za-z0-9_-]+$/.test(parts[1]) ||
+    !/^[A-Za-z0-9_-]{43}$/.test(parts[2])
+  ) return null;
+
+  const signedValue = `${parts[0]}.${parts[1]}`;
+  const expected = crypto.createHmac('sha256', SUPERADMIN_TOKEN_SECRET)
+    .update(signedValue)
+    .digest();
+  const provided = Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) return null;
+
+  try {
+    const encodedPayload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const paddedPayload = encodedPayload + '='.repeat((4 - encodedPayload.length % 4) % 4);
+    const claims = JSON.parse(Buffer.from(paddedPayload, 'base64').toString('utf8'));
+    if (
+      typeof claims.sub !== 'string' || !claims.sub ||
+      typeof claims.ccode !== 'string' || !claims.ccode ||
+      typeof claims.deviceFingerprint !== 'string' || !claims.deviceFingerprint ||
+      !Number.isInteger(claims.exp) ||
+      claims.exp <= Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    return claims;
+  } catch (err) {
+    return null;
+  }
+};
+
 const pool = mysql.createPool({
   host: process.env.MYSQL_HOST || 'localhost',
   user: process.env.MYSQL_USER,
@@ -212,6 +278,9 @@ pool.on('enqueue', () => {
   try {
     await pool.query('ALTER TABLE devSettings ADD COLUMN appVersion VARCHAR(50) DEFAULT NULL');
   } catch (_) { /* Column appVersion already exists */ }
+  try {
+    await pool.query('ALTER TABLE devSettings ADD COLUMN transdate VARCHAR(50) DEFAULT NULL');
+  } catch (_) { /* Column transdate already exists */ }
 })();
 
 /**
@@ -4824,6 +4893,139 @@ if (path === '/api/sales' && method === 'POST') {
       return sendJSON(res, { success: true, data: rows });
     }
 
+    // ==================== SUPERADMIN API ====================
+    // GET /api/superadmin/devices - Get all devices grouped by company
+    if (path === '/api/superadmin/devices' && method === 'GET') {
+      if (!SUPERADMIN_TOKEN_CONFIGURED) {
+        return sendJSON(res, {
+          success: false,
+          error: 'Superadmin token secret is not configured or is too short'
+        }, 503, origin, req.headers);
+      }
+
+      const authMatch = /^Bearer\s+([^\s]+)$/i.exec(String(req.headers.authorization || req.headers.Authorization || ''));
+      const tokenClaims = authMatch ? verifySuperadminToken(authMatch[1]) : null;
+      if (!tokenClaims) {
+        return sendJSON(res, { success: false, error: 'Valid superadmin access token required' }, 401, origin, req.headers);
+      }
+
+      const userid = String(parsedUrl.query.userid || '').trim();
+      const fingerprint = String(
+        parsedUrl.query.device_fingerprint || parsedUrl.query.uniquedevcode || ''
+      ).trim();
+      const orgtype = String(parsedUrl.query.orgtype || '').trim().toUpperCase();
+
+      if (!userid || !fingerprint) {
+        return sendJSON(res, {
+          success: false,
+          error: 'userid and device_fingerprint are required'
+        }, 400, origin, req.headers);
+      }
+      if (orgtype !== 'C' && orgtype !== 'D') {
+        return sendJSON(res, {
+          success: false,
+          error: 'orgtype must be C (Coffee) or D (Dairy)'
+        }, 400, origin, req.headers);
+      }
+      if (
+        userid.toLowerCase() !== String(tokenClaims.sub).toLowerCase() ||
+        fingerprint !== tokenClaims.deviceFingerprint
+      ) {
+        return sendJSON(res, { success: false, error: 'Token does not match the requested user or device' }, 403, origin, req.headers);
+      }
+
+      const cleanUserId = userid;
+      const cleanFingerprint = fingerprint;
+
+      // 1. Check device authorization and user binding in devSettings
+      const [devRows] = await pool.query(
+        'SELECT ccode, authorized, userId FROM devSettings WHERE uniquedevcode = ? LIMIT 1',
+        [cleanFingerprint]
+      );
+
+      if (devRows.length === 0) {
+        return sendJSON(res, { success: false, error: 'Access denied. Device not registered.' }, 403);
+      }
+
+      const currentDev = devRows[0];
+      const isAuthorized = currentDev.authorized === 1 || currentDev.authorized === true || currentDev.authorized === '1';
+      const boundUserId = (currentDev.userId || currentDev.userid || '').toString().trim();
+
+      if (!isAuthorized || (boundUserId && boundUserId !== cleanUserId)) {
+        return sendJSON(res, { success: false, error: 'Access denied. Device is not authorized or not bound to user.' }, 403);
+      }
+
+      // 2. Check user's supervisor role (must be 8) in Users table
+      let userQuery = 'SELECT supervisor, ccode FROM Users WHERE TRIM(userid) = ?';
+      let userParams = [cleanUserId];
+      if (currentDev.ccode) {
+        userQuery += ' AND ccode = ?';
+        userParams.push(norm(currentDev.ccode));
+      }
+      userQuery += ' LIMIT 1';
+
+      const [userRows] = await pool.query(userQuery, userParams);
+      if (userRows.length === 0 || parseInt(userRows[0].supervisor || 0, 10) !== 8) {
+        return sendJSON(res, { success: false, error: 'Access denied. Superadmin role required.' }, 403);
+      }
+
+      // 3. Fetch all devices matching orgtype strictly via psettings (cno or ccode)
+      const [allDevices] = await pool.query(`
+        SELECT
+          d.ccode,
+          IFNULL(p.cname, d.ccode) AS company_name,
+          d.devcode,
+          IFNULL(d.trnid, 0) AS trnid,
+          IFNULL(d.milkid, 0) AS milkid,
+          IFNULL(d.storeid, 0) AS storeid,
+          IFNULL(d.aiid, 0) AS aiid,
+          IFNULL(d.authorized, 0) AS authorized,
+          d.userId AS userid,
+          DATE_FORMAT(d.lastSynced, '%Y-%m-%d %H:%i:%s') AS lastSynced,
+          DATE_FORMAT(d.lastUpdate, '%Y-%m-%d %H:%i:%s') AS lastUpdate,
+          DATE_FORMAT(d.transdate, '%Y-%m-%d') AS transdate,
+          d.appVersion
+        FROM devSettings d
+        INNER JOIN psettings p ON (TRIM(d.ccode) = TRIM(p.cno) OR TRIM(d.ccode) = TRIM(p.ccode))
+        WHERE UPPER(TRIM(IFNULL(p.orgtype, 'D'))) = ?
+          AND (d.localbaseurl IS NULL OR TRIM(d.localbaseurl) = '')
+        ORDER BY company_name, d.devcode
+      `, [orgtype]);
+
+      // 4. Group data by normalized ccode (show all device rows)
+      const groupsMap = new Map();
+      for (const row of allDevices) {
+        const ccodeKey = norm(row.ccode) || (row.ccode || 'UNKNOWN').toString().trim();
+
+        if (!groupsMap.has(ccodeKey)) {
+          groupsMap.set(ccodeKey, {
+            ccode: ccodeKey,
+            company_name: row.company_name || ccodeKey,
+            devices: []
+          });
+        }
+
+        const devcodeClean = (row.devcode || '').toString().trim();
+
+        groupsMap.get(ccodeKey).devices.push({
+          devcode: devcodeClean || '',
+          trnid: Number(row.trnid || 0),
+          milkid: Number(row.milkid || 0),
+          storeid: Number(row.storeid || 0),
+          aiid: Number(row.aiid || 0),
+          authorized: row.authorized === 1 || row.authorized === true || row.authorized === '1' ? 1 : 0,
+          userid: row.userid || '',
+          lastSynced: (row.lastSynced && !String(row.lastSynced).startsWith('0000')) ? row.lastSynced : null,
+          lastUpdate: (row.lastUpdate && !String(row.lastUpdate).startsWith('0000')) ? row.lastUpdate : null,
+          transdate: (row.transdate && !String(row.transdate).startsWith('0000')) ? row.transdate : null,
+          appVersion: row.appVersion || null
+        });
+      }
+
+      const companyGroups = Array.from(groupsMap.values());
+      return sendJSON(res, { success: true, data: companyGroups }, 200, origin, req.headers);
+    }
+
     if (path === '/api/devices' && method === 'POST') {
       const body = await parseBody(req);
 
@@ -5113,22 +5315,46 @@ if (path === '/api/sales' && method === 'POST') {
       const rawAppVersion = body.appVersion || body.app_version || body.version;
       const formattedAppVersion = rawAppVersion ? (String(rawAppVersion).startsWith('v') ? String(rawAppVersion) : `v${rawAppVersion}`) : null;
 
+      const rawTransDate = body.transdate || body.trans_date || body.collection_date;
+      const validTransDate = rawTransDate ? String(rawTransDate).split('T')[0] : null;
+
+      const getNairobiTimestamp = () => {
+        try {
+          const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Africa/Nairobi',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit',
+            hour12: false
+          }).formatToParts(new Date());
+          const p = (type) => parts.find(x => x.type === type).value;
+          return `${p('year')}-${p('month')}-${p('day')} ${p('hour')}:${p('minute')}:${p('second')}`;
+        } catch (e) {
+          const now = new Date();
+          const pad = (n) => String(n).padStart(2, '0');
+          return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+        }
+      };
+
+      const formatDateTimeStr = (input) => {
+        if (!input) return null;
+        const str = String(input).trim();
+        if (str.length >= 19 && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(str)) {
+          return str.replace('T', ' ').substring(0, 19);
+        }
+        const d = new Date(input);
+        if (isNaN(d.getTime())) return str;
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      };
+
       const rawLastSynced = body.lastSynced || body.last_synced;
-      let validLastSynced = null;
-      if (rawLastSynced) {
-        const p = new Date(rawLastSynced);
-        if (!isNaN(p.getTime())) validLastSynced = p;
-      }
+      let validLastSynced = rawLastSynced ? formatDateTimeStr(rawLastSynced) : null;
       if (!validLastSynced && body.updateLastSynced !== false) {
-        validLastSynced = new Date();
+        validLastSynced = getNairobiTimestamp();
       }
 
       const rawLastUpdate = body.lastUpdate || body.last_update;
-      let validLastUpdate = null;
-      if (rawLastUpdate) {
-        const p = new Date(rawLastUpdate);
-        if (!isNaN(p.getTime())) validLastUpdate = p;
-      }
+      let validLastUpdate = rawLastUpdate ? formatDateTimeStr(rawLastUpdate) : null;
 
       try {
         const [existingDev] = await pool.query(
@@ -5141,7 +5367,7 @@ if (path === '/api/sales' && method === 'POST') {
         if (existingDev.length > 0 && formattedAppVersion) {
           const currentVersion = existingDev[0].appVersion;
           if (currentVersion && currentVersion !== formattedAppVersion && !finalLastUpdate) {
-            finalLastUpdate = new Date();
+            finalLastUpdate = getNairobiTimestamp();
           }
         }
 
@@ -5152,6 +5378,10 @@ if (path === '/api/sales' && method === 'POST') {
           if (formattedAppVersion) {
             updates.push('appVersion = ?');
             values.push(formattedAppVersion);
+          }
+          if (validTransDate) {
+            updates.push('transdate = ?');
+            values.push(validTransDate);
           }
           if (validLastSynced) {
             updates.push('lastSynced = ?');
@@ -5172,9 +5402,9 @@ if (path === '/api/sales' && method === 'POST') {
           const defaultUpdate = finalLastUpdate || new Date();
           await pool.query(
             `INSERT INTO devSettings
-              (uniquedevcode, device, authorized, status, trnid, milkid, storeid, aiid, ccode, devcode, appVersion, lastSynced, lastUpdate)
-             VALUES (?, '000', 0, 0, 0, 0, 0, 0, '000', '000', ?, ?, ?)`,
-            [fingerprint, formattedAppVersion || '000', defaultSynced, defaultUpdate]
+              (uniquedevcode, device, authorized, status, trnid, milkid, storeid, aiid, ccode, devcode, appVersion, lastSynced, lastUpdate, transdate)
+             VALUES (?, '000', 0, 0, 0, 0, 0, 0, '000', '000', ?, ?, ?, ?)`,
+            [fingerprint, formattedAppVersion || '000', defaultSynced, defaultUpdate, validTransDate]
           );
         }
 
@@ -6386,7 +6616,8 @@ if (path === '/api/sales' && method === 'POST') {
           can_access_payments: toBool(user.can_access_payments),
           // v2.12.65: expose company_analysis permission for Z-Report overview control (defaults to true)
           company_analysis: user.company_analysis !== undefined ? toBool(user.company_analysis) : true,
-          is_farmer: isFarmer
+          is_farmer: isFarmer,
+          superadmin_access_token: toSupervisorMode(user.supervisor) === 8 ? generateSuperadminToken(user, device_fingerprint) : null
         }
       }, 200, origin, req.headers);
     }

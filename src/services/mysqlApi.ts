@@ -595,6 +595,47 @@ export const supervisorApi = {
   }
 };
 
+// ==================== SUPERADMIN API ====================
+
+export interface SuperadminDevice {
+  devcode: string;
+  trnid: number;
+  milkid: number;
+  storeid: number;
+  aiid: number;
+  authorized: number | boolean;
+  userid: string;
+  lastSynced?: string | null;
+  lastUpdate?: string | null;
+  transdate?: string | null;
+  appVersion?: string | null;
+}
+
+export interface CompanyDeviceGroup {
+  ccode: string;
+  company_name: string;
+  devices: SuperadminDevice[];
+}
+
+export const superadminApi = {
+  /**
+   * Get all devices grouped by company filtered by orgtype ('C' | 'D')
+   */
+  getDevices: async (userid: string, deviceFingerprint: string, orgtype: 'C' | 'D'): Promise<ApiResponse<CompanyDeviceGroup[]>> => {
+    const qs = new URLSearchParams({
+      userid: userid,
+      device_fingerprint: deviceFingerprint,
+      orgtype: orgtype
+    });
+    const token = localStorage.getItem('superadmin_token') || '';
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return apiRequest<CompanyDeviceGroup[]>(`/superadmin/devices?${qs.toString()}`, { headers });
+  }
+};
+
 // ==================== APPROVED DEVICES API ====================
 
 export interface ApprovedDevice {
@@ -1420,4 +1461,5 @@ export const mysqlApi = {
   farmerFrequency: farmerFrequencyApi,
   members: membersApi,
   supervisor: supervisorApi,
+  superadmin: superadminApi,
 };

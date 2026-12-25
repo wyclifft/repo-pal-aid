@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Store, Info, MoreVertical, Cpu, BarChart3, AlertTriangle, Loader2, UserPlus, CreditCard, Shield, Landmark } from 'lucide-react';
+import { Store, Info, MoreVertical, Cpu, BarChart3, AlertTriangle, Loader2, UserPlus, CreditCard, Shield, ShieldCheck, Landmark } from 'lucide-react';
 import { usePaymentsAccess } from '@/modules/payments/usePaymentsAccess';
 import { useSaccoAccess } from '@/modules/sacco/useSaccoAccess';
 import { RouteSelector } from '@/components/RouteSelector';
@@ -81,6 +81,7 @@ interface DashboardProps {
   onLogout: () => void;
   onOpenRecentReceipts?: () => void;
   onOpenSupervisor?: () => void; // v2.12.17: Supervisor portal
+  onOpenSuperadmin?: () => void; // Superadmin device management portal
   allowZReport?: boolean; // From supervisor mode - controls Z report visibility
 }
 
@@ -101,6 +102,7 @@ export const Dashboard = ({
   onLogout,
   onOpenRecentReceipts,
   onOpenSupervisor,
+  onOpenSuperadmin,
   allowZReport = true,
 }: DashboardProps) => {
   const navigate = useNavigate();
@@ -735,6 +737,21 @@ export const Dashboard = ({
                       >
                         <Shield className="h-4 w-4" />
                         Supervisor Portal
+                      </button>
+                      <hr className="my-0.5 border-gray-200" />
+                    </>
+                  )}
+                  {currentUser?.supervisor === 8 && (
+                    <>
+                      <button
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenSuperadmin?.();
+                        }}
+                        className="w-full text-left px-4 py-3 text-gray-700 hover:bg-gray-100 flex items-center gap-2 font-medium"
+                      >
+                        <ShieldCheck className="h-4 w-4 text-[#26A69A]" />
+                        Superadmin
                       </button>
                       <hr className="my-0.5 border-gray-200" />
                     </>

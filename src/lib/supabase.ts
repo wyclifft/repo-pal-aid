@@ -39,6 +39,7 @@ export interface AppUser {
   can_access_payments?: boolean;
   // v2.12.65: permission flag controlling Z-Report Company Analysis overview
   company_analysis?: boolean;
+  superadmin_access_token?: string;
 }
 
 /**
