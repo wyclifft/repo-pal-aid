@@ -139,6 +139,18 @@ export const Login = memo(({ onLogin }: LoginProps) => {
           return;
         }
 
+        // v2.13.1 — STRICT COMPANY ISOLATION (ccode) for offline login.
+        const deviceCcode = (localStorage.getItem('device_ccode') || '').trim().toUpperCase();
+        const userCcode = (cachedCreds.ccode || '').trim().toUpperCase();
+        const isSuperadmin = Number(cachedCreds.supervisor || 0) === 8;
+
+        if (deviceCcode && deviceCcode !== '000' && deviceCcode !== '0' && userCcode && userCcode !== deviceCcode && !isSuperadmin) {
+          console.warn('[OFFLINE][CCODE] Mismatch — user:', userCcode, 'device:', deviceCcode);
+          toast.error('Access denied. Your account is restricted to your assigned company.');
+          setLoading(false);
+          return;
+        }
+
         // Recreate user object from cached credentials (includes all fields for full offline support)
         const user: AppUser = {
           user_id: cachedCreds.user_id,

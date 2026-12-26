@@ -619,9 +619,9 @@ export interface CompanyDeviceGroup {
 
 export const superadminApi = {
   /**
-   * Get all devices grouped by company filtered by orgtype ('C' | 'D')
+   * Get all devices grouped by company filtered by orgtype ('C' | 'D' | 'ALL')
    */
-  getDevices: async (userid: string, deviceFingerprint: string, orgtype: 'C' | 'D'): Promise<ApiResponse<CompanyDeviceGroup[]>> => {
+  getDevices: async (userid: string, deviceFingerprint: string, orgtype: 'C' | 'D' | 'ALL'): Promise<ApiResponse<CompanyDeviceGroup[]>> => {
     const qs = new URLSearchParams({
       userid: userid,
       device_fingerprint: deviceFingerprint,

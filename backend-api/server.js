@@ -4921,10 +4921,10 @@ if (path === '/api/sales' && method === 'POST') {
           error: 'userid and device_fingerprint are required'
         }, 400, origin, req.headers);
       }
-      if (orgtype !== 'C' && orgtype !== 'D') {
+      if (orgtype !== 'C' && orgtype !== 'D' && orgtype !== 'ALL') {
         return sendJSON(res, {
           success: false,
-          error: 'orgtype must be C (Coffee) or D (Dairy)'
+          error: 'orgtype must be C (Coffee), D (Dairy), or ALL'
         }, 400, origin, req.headers);
       }
       if (
@@ -4948,32 +4948,36 @@ if (path === '/api/sales' && method === 'POST') {
       }
 
       const currentDev = devRows[0];
-      const isAuthorized = currentDev.authorized === 1 || currentDev.authorized === true || currentDev.authorized === '1';
       const boundUserId = (currentDev.userId || currentDev.userid || '').toString().trim();
+      const normalizedBoundUserId = boundUserId.toLowerCase();
 
-      if (!isAuthorized || (boundUserId && boundUserId !== cleanUserId)) {
+      if (
+        !toDbBool(currentDev.authorized) ||
+        !boundUserId ||
+        normalizedBoundUserId === '000' ||
+        normalizedBoundUserId === '0' ||
+        normalizedBoundUserId === 'pending' ||
+        normalizedBoundUserId !== cleanUserId.toLowerCase()
+      ) {
         return sendJSON(res, { success: false, error: 'Access denied. Device is not authorized or not bound to user.' }, 403);
       }
 
-      // 2. Check user's supervisor role (must be 8) in Users table
-      let userQuery = 'SELECT supervisor, ccode FROM Users WHERE TRIM(userid) = ?';
-      let userParams = [cleanUserId];
-      if (currentDev.ccode) {
-        userQuery += ' AND ccode = ?';
-        userParams.push(norm(currentDev.ccode));
-      }
-      userQuery += ' LIMIT 1';
-
-      const [userRows] = await pool.query(userQuery, userParams);
-      if (userRows.length === 0 || parseInt(userRows[0].supervisor || 0, 10) !== 8) {
+      // Check the account role against the account company, not the device's company.
+      const [userRows] = await pool.query(
+        'SELECT supervisor FROM Users WHERE TRIM(userid) = ? AND ccode = ? LIMIT 1',
+        [tokenClaims.sub, tokenClaims.ccode]
+      );
+      if (userRows.length === 0 || toDbInt(userRows[0].supervisor) !== 8) {
         return sendJSON(res, { success: false, error: 'Access denied. Superadmin role required.' }, 403);
       }
 
-      // 3. Fetch all devices matching orgtype strictly via psettings (cno or ccode)
-      const [allDevices] = await pool.query(`
+      // 3. Start with companies so each selected orgtype code appears,
+      // including companies with no matching eligible device.
+      const devicesQuery = `
         SELECT
-          d.ccode,
-          IFNULL(p.cname, d.ccode) AS company_name,
+          p.cno AS ccode,
+          p.cname AS company_name,
+          d.uniquedevcode AS device_present,
           d.devcode,
           IFNULL(d.trnid, 0) AS trnid,
           IFNULL(d.milkid, 0) AS milkid,
@@ -4985,14 +4989,19 @@ if (path === '/api/sales' && method === 'POST') {
           DATE_FORMAT(d.lastUpdate, '%Y-%m-%d %H:%i:%s') AS lastUpdate,
           DATE_FORMAT(d.transdate, '%Y-%m-%d') AS transdate,
           d.appVersion
-        FROM devSettings d
-        INNER JOIN psettings p ON (TRIM(d.ccode) = TRIM(p.cno) OR TRIM(d.ccode) = TRIM(p.ccode))
-        WHERE UPPER(TRIM(IFNULL(p.orgtype, 'D'))) = ?
-          AND (d.localbaseurl IS NULL OR TRIM(d.localbaseurl) = '')
-        ORDER BY company_name, d.devcode
-      `, [orgtype]);
+        FROM psettings p
+        LEFT JOIN devSettings d
+          ON TRIM(d.ccode) = TRIM(p.cno)
+         AND (d.localbaseurl IS NULL OR TRIM(d.localbaseurl) IN ('', '000'))
+        ${orgtype === 'ALL' ? '' : `WHERE UPPER(TRIM(IFNULL(p.orgtype, 'D'))) = ?`}
+        ORDER BY p.cno ASC, d.devcode ASC
+      `;
+      const [allDevices] = orgtype === 'ALL'
+        ? await pool.query(devicesQuery)
+        : await pool.query(devicesQuery, [orgtype]);
 
-      // 4. Group data by normalized ccode (show all device rows)
+      // 4. Group by normalized company code; ignore the null device row
+      // produced by the LEFT JOIN when a company has no eligible devices.
       const groupsMap = new Map();
       for (const row of allDevices) {
         const ccodeKey = norm(row.ccode) || (row.ccode || 'UNKNOWN').toString().trim();
@@ -5004,6 +5013,8 @@ if (path === '/api/sales' && method === 'POST') {
             devices: []
           });
         }
+
+        if (row.device_present === null) continue;
 
         const devcodeClean = (row.devcode || '').toString().trim();
 
@@ -5022,7 +5033,9 @@ if (path === '/api/sales' && method === 'POST') {
         });
       }
 
-      const companyGroups = Array.from(groupsMap.values());
+      const companyGroups = Array.from(groupsMap.values()).sort((a, b) => {
+        return String(a.ccode).localeCompare(String(b.ccode), undefined, { numeric: true, sensitivity: 'base' });
+      });
       return sendJSON(res, { success: true, data: companyGroups }, 200, origin, req.headers);
     }
 
@@ -5095,7 +5108,7 @@ if (path === '/api/sales' && method === 'POST') {
       }
 
       const [existing] = await pool.query('SELECT * FROM approved_devices WHERE device_fingerprint = ?', [body.device_fingerprint]);
-      
+
       if (existing.length > 0) {
         // Device exists - update last_sync and return
         try {
@@ -5116,18 +5129,18 @@ if (path === '/api/sales' && method === 'POST') {
         }
 
         const [updated] = await pool.query('SELECT * FROM approved_devices WHERE device_fingerprint = ?', [body.device_fingerprint]);
-        
+
         // Get devcode and trnid from devSettings
         const [devRows] = await pool.query(
           'SELECT devcode, trnid FROM devSettings WHERE uniquedevcode = ?',
           [body.device_fingerprint]
         );
-        const deviceData = { 
-          ...updated[0], 
+        const deviceData = {
+          ...updated[0],
           devcode: devRows.length > 0 ? devRows[0].devcode : null,
           trnid: devRows.length > 0 ? devRows[0].trnid : 0
         };
-        
+
         return sendJSON(res, { success: true, data: deviceData, message: 'Device already registered' });
       } else {
         // Check if device exists in devSettings to get ccode and devcode
@@ -5258,10 +5271,10 @@ if (path === '/api/sales' && method === 'POST') {
           throw insertErr;
         }
         const [newDevice] = await pool.query('SELECT * FROM approved_devices WHERE id = ?', [result.insertId]);
-        
+
         // Include devcode and trnid in response
         const deviceData = { ...newDevice[0], devcode: devcode, trnid: trnid };
-        
+
         return sendJSON(res, { success: true, data: deviceData, message: 'Device registered' }, 201);
 
       }
@@ -5272,12 +5285,12 @@ if (path === '/api/sales' && method === 'POST') {
       const body = await parseBody(req);
       const updates = ['approved = ?', 'updated_at = NOW()'];
       const values = [body.approved !== undefined ? body.approved : true];
-      
+
       if (body.approved_at) {
         updates.push('approved_at = ?');
         values.push(body.approved_at);
       }
-      
+
       values.push(deviceId);
       await pool.query(`UPDATE approved_devices SET ${updates.join(', ')} WHERE id = ?`, values);
       const [updatedDevice] = await pool.query('SELECT * FROM approved_devices WHERE id = ?', [deviceId]);
@@ -5436,44 +5449,44 @@ if (path === '/api/sales' && method === 'POST') {
     // SMS Configuration endpoints
     if (path === '/api/sms/config' && method === 'GET') {
       const ccode = parsedUrl.query.ccode;
-      
+
       if (!ccode) {
         return sendJSON(res, { success: false, error: 'ccode is required' }, 400);
       }
-      
+
       const [rows] = await pool.query(
         'SELECT * FROM sms_config WHERE ccode = ?',
         [ccode]
       );
-      
+
       // Return sms_enabled status (default to false if not found)
       const smsEnabled = rows.length > 0 ? rows[0].sms_enabled : false;
-      
-      return sendJSON(res, { 
-        success: true, 
-        data: { ccode, sms_enabled: smsEnabled } 
+
+      return sendJSON(res, {
+        success: true,
+        data: { ccode, sms_enabled: smsEnabled }
       });
     }
 
     if (path === '/api/sms/config' && method === 'POST') {
       const body = await parseBody(req);
       const { ccode, sms_enabled } = body;
-      
+
       if (!ccode) {
         return sendJSON(res, { success: false, error: 'ccode is required' }, 400);
       }
-      
+
       // Insert or update SMS config
       await pool.query(
-        `INSERT INTO sms_config (ccode, sms_enabled) 
-         VALUES (?, ?) 
+        `INSERT INTO sms_config (ccode, sms_enabled)
+         VALUES (?, ?)
          ON DUPLICATE KEY UPDATE sms_enabled = ?, updated_at = NOW()`,
         [ccode, sms_enabled !== false, sms_enabled !== false]
       );
-      
-      return sendJSON(res, { 
-        success: true, 
-        message: 'SMS configuration updated' 
+
+      return sendJSON(res, {
+        success: true,
+        message: 'SMS configuration updated'
       });
     }
 
@@ -5481,39 +5494,39 @@ if (path === '/api/sales' && method === 'POST') {
     if (path === '/api/sms/send' && method === 'POST') {
       const body = await parseBody(req);
       const { phone, message, ccode } = body;
-      
+
       if (!phone || !message) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'phone and message are required' 
+        return sendJSON(res, {
+          success: false,
+          error: 'phone and message are required'
         }, 400);
       }
-      
+
       // Check if SMS is enabled for this ccode
       if (ccode) {
         const [configRows] = await pool.query(
           'SELECT sms_enabled FROM sms_config WHERE ccode = ?',
           [ccode]
         );
-        
+
         if (configRows.length === 0 || !configRows[0].sms_enabled) {
-          return sendJSON(res, { 
-            success: false, 
-            message: 'SMS not enabled for this company' 
+          return sendJSON(res, {
+            success: false,
+            message: 'SMS not enabled for this company'
           }, 403);
         }
       }
-      
+
       // Get API key from environment
       const apiKey = process.env.SAVVY_BULK_SMS_API_KEY;
-      
+
       if (!apiKey) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'SMS API key not configured' 
+        return sendJSON(res, {
+          success: false,
+          error: 'SMS API key not configured'
         }, 500);
       }
-      
+
       // Send SMS via Savvy Bulk SMS API
       try {
         const https = require('https');
@@ -5526,7 +5539,7 @@ if (path === '/api/sales' && method === 'POST') {
           message: message,
           shortcode: 'POLYTANO'
         });
-        
+
         const options = {
           hostname: 'sms.textsms.co.ke',
           port: 443,
@@ -5537,7 +5550,7 @@ if (path === '/api/sales' && method === 'POST') {
             'Content-Length': Buffer.byteLength(postData)
           }
         };
-        
+
         const smsResponse = await new Promise((resolve, reject) => {
           const req = https.request(options, (res) => {
             let data = '';
@@ -5550,21 +5563,21 @@ if (path === '/api/sales' && method === 'POST') {
               }
             });
           });
-          
+
           req.on('error', (e) => {
             reject(e);
           });
-          
+
           req.write(postData);
           req.end();
         });
-        
-        return sendJSON(res, { 
-          success: true, 
+
+        return sendJSON(res, {
+          success: true,
           message: 'SMS sent successfully',
-          response: smsResponse 
+          response: smsResponse
         });
-        
+
       } catch (error) {
         // SECURITY (v2.10.83): suppress upstream error details from client response.
         console.error('SMS Error:', error);
@@ -5580,33 +5593,33 @@ if (path === '/api/sales' && method === 'POST') {
     if (path === '/api/psettings' && method === 'GET') {
       const ccode = parsedUrl.query.ccode;
       const uniquedevcode = parsedUrl.query.uniquedevcode;
-      
+
       let targetCcode = ccode;
-      
+
       // If uniquedevcode provided, verify device is authorized first
       if (!targetCcode && uniquedevcode) {
         const [deviceRows] = await pool.query(
           'SELECT ccode, authorized FROM devSettings WHERE uniquedevcode = ?',
           [uniquedevcode]
         );
-        
+
         if (deviceRows.length === 0) {
           return sendJSON(res, { success: false, error: 'Device not found' }, 404);
         }
-        
+
         if (!deviceRows[0].authorized || deviceRows[0].authorized !== 1) {
           return sendJSON(res, { success: false, message: 'Device not authorized' }, 401);
         }
-        
+
         targetCcode = deviceRows[0].ccode;
       }
-      
+
       if (!targetCcode) {
         return sendJSON(res, { success: false, error: 'ccode or uniquedevcode is required' }, 400);
       }
-      
+
       const [rows] = await pool.query(
-        `SELECT 
+        `SELECT
           cno AS ccode,
           cname as company_name,
           caddress,
@@ -5631,7 +5644,7 @@ if (path === '/api/sales' && method === 'POST') {
         FROM psettings WHERE cno = ?`,
         [targetCcode]
       );
-      
+
       if (rows.length === 0) {
         // v2.13.0: Check if login attempt is an Individual Farmer using mcode as userid and ccode as password
         const cleanMcode = String(userid).trim();
@@ -5690,9 +5703,9 @@ if (path === '/api/sales' && method === 'POST') {
       }
 
       if (rows.length === 0) {
-        return sendJSON(res, { 
-          success: true, 
-          data: { 
+        return sendJSON(res, {
+          success: true,
+          data: {
             ccode: targetCcode,
             company_name: null,
             caddress: null,
@@ -5715,17 +5728,17 @@ if (path === '/api/sales' && method === 'POST') {
             sackEdit: 0,
             allowSackEdit: 0,
             payments_active: 0
-          } 
+          }
         });
       }
-      
+
       const orgtype = rows[0].orgtype || 'D';
       const pRow = rows[0];
       const rawSackEdit = pRow.sackEdit ?? pRow.SackEdit ?? pRow.allowSackEdit ?? pRow.allowsackedit ?? pRow.sackedit;
       const rawSackTare = pRow.sackTare ?? pRow.SackTare ?? pRow.sacktare;
 
       return sendJSON(res, {
-        success: true, 
+        success: true,
         data: {
           ccode: pRow.ccode,
           company_name: pRow.company_name,
@@ -5853,11 +5866,11 @@ if (path === '/api/sales' && method === 'POST') {
     // Returns cumulative weights for ALL farmers under a device's ccode in ONE query
     if (path === '/api/farmer-monthly-frequency-batch' && method === 'GET') {
       const { uniquedevcode, route } = parsedUrl.query;
-      
+
       if (!uniquedevcode) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'uniquedevcode is required' 
+        return sendJSON(res, {
+          success: false,
+          error: 'uniquedevcode is required'
         }, 400);
       }
 
@@ -5877,24 +5890,24 @@ if (path === '/api/sales' && method === 'POST') {
         }
       }
 
-      
 
-      
+
+
       // Get device's ccode
       const [deviceRows] = await pool.query(
         'SELECT ccode FROM devSettings WHERE uniquedevcode = ? AND authorized = 1',
         [uniquedevcode]
       );
-      
+
       if (deviceRows.length === 0) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'Device not authorized' 
+        return sendJSON(res, {
+          success: false,
+          error: 'Device not authorized'
         }, 401);
       }
-      
+
       const ccode = deviceRows[0].ccode;
-      
+
       // v2.12.36: orgtype D cumulative route filter support for batch endpoint.
       let cumulativeRouteFilter = 0; // Default: all routes
       let orgtype = 'D';
@@ -5923,7 +5936,7 @@ if (path === '/api/sales' && method === 'POST') {
       const now = new Date();
       let periodStart = toYmdLocal(new Date(now.getFullYear(), now.getMonth(), 1));
       let periodEnd = toYmdLocal(new Date(now.getFullYear(), now.getMonth() + 1, 0));
-      
+
       // For coffee orgs (orgtype=C), use the active session/season date range
       // instead of calendar month, so transactions from the entire season are included
       try {
@@ -5963,7 +5976,7 @@ if (path === '/api/sales' && method === 'POST') {
         console.log('⚠️ Could not detect orgtype for cumulative, using monthly range:', e.message);
       }
 
-      
+
       // v2.12.6: CACHE-SERVING ENDPOINT. The heavy season-wide scan lives in
       // the background warmer (computeCumulativeBatch) — identical SQL, just
       // never inside a client request. A miss returns immediately with
@@ -6019,27 +6032,27 @@ if (path === '/api/sales' && method === 'POST') {
     // Returns the count of collections for a farmer in the current month
     if (path === '/api/farmer-monthly-frequency' && method === 'GET') {
       const { farmer_id, uniquedevcode, route, date } = parsedUrl.query;
-      
+
       if (!farmer_id || !uniquedevcode) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'farmer_id and uniquedevcode are required' 
+        return sendJSON(res, {
+          success: false,
+          error: 'farmer_id and uniquedevcode are required'
         }, 400);
       }
-      
+
       // Get device's ccode
       const [deviceRows] = await pool.query(
         'SELECT ccode FROM devSettings WHERE uniquedevcode = ? AND authorized = 1',
         [uniquedevcode]
       );
-      
+
       if (deviceRows.length === 0) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'Device not authorized' 
+        return sendJSON(res, {
+          success: false,
+          error: 'Device not authorized'
         }, 401);
       }
-      
+
       const ccode = deviceRows[0].ccode;
       const nCcode = norm(ccode);
 
@@ -6076,7 +6089,7 @@ if (path === '/api/sales' && method === 'POST') {
       const now = date ? new Date(date) : new Date();
       let periodStart = toYmdLocal(new Date(now.getFullYear(), now.getMonth(), 1));
       let periodEnd = toYmdLocal(new Date(now.getFullYear(), now.getMonth() + 1, 0));
-      
+
       // For coffee orgs, use season date range instead of calendar month
       try {
         const [orgRows] = await pool.query(
@@ -6114,27 +6127,27 @@ if (path === '/api/sales' && method === 'POST') {
       } catch (e) {
         console.log('⚠️ Could not detect orgtype for individual cumulative, using monthly range:', e.message);
       }
-      
+
       // Total weight for this farmer (v2.12.19: SARGable query)
       const indRouteFilter = nRoute ? ' AND route = ?' : '';
       const indParams = nRoute ? [nFarmerId, nCcode, periodStart, periodEnd, nRoute] : [nFarmerId, nCcode, periodStart, periodEnd];
-      
+
       const [sumRows] = await pool.query(
-        `SELECT IFNULL(SUM(weight), 0) as cumulative_weight 
-         FROM transactions 
+        `SELECT IFNULL(SUM(weight), 0) as cumulative_weight
+         FROM transactions
          WHERE memberno = ? AND ccode = ? AND Transtype = 1
          AND transdate BETWEEN ? AND ?${indRouteFilter}`,
         indParams
       );
-      
+
       // Per-product breakdown for this farmer
       const indTRouteFilter = nRoute ? ' AND t.route = ?' : '';
       const indTParams = nRoute ? [nFarmerId, nCcode, periodStart, periodEnd, nRoute] : [nFarmerId, nCcode, periodStart, periodEnd];
-      
+
       const [productRows] = await pool.query(
         `SELECT t.icode as icode,
                 IFNULL(MAX(fi.descript), MIN(t.icode)) as product_name,
-                IFNULL(SUM(t.weight), 0) as weight 
+                IFNULL(SUM(t.weight), 0) as weight
          FROM transactions t
          LEFT JOIN fm_items fi ON fi.icode = t.icode AND fi.ccode = t.ccode
          WHERE t.memberno = ? AND t.ccode = ? AND t.Transtype = 1
@@ -6142,16 +6155,16 @@ if (path === '/api/sales' && method === 'POST') {
          GROUP BY t.icode`,
         indTParams
       );
-      
+
       const cumulativeWeight = sumRows.length > 0 ? parseFloat(sumRows[0].cumulative_weight) || 0 : 0;
       const byProduct = productRows.map(r => ({
         icode: r.icode || '',
         product_name: r.product_name || r.icode || '',
         weight: parseFloat(r.weight) || 0
       }));
-      
-      return sendJSON(res, { 
-        success: true, 
+
+      return sendJSON(res, {
+        success: true,
         data: {
           farmer_id,
           cumulative_weight: cumulativeWeight,
@@ -6335,16 +6348,16 @@ if (path === '/api/sales' && method === 'POST') {
     if (path === '/api/auth/login' && method === 'POST') {
       const body = await parseBody(req);
       const { userid, password, device_fingerprint } = body;
-      
+
       console.log('🔐 Login attempt:', { userid, passwordLength: password?.length, hasFp: !!device_fingerprint });
-      
+
       if (!userid || !password) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'userid and password are required' 
+        return sendJSON(res, {
+          success: false,
+          error: 'userid and password are required'
         }, 400);
       }
-      
+
       // v2.10.105 — Multi-tenant login resolution.
       // The (userid, password) pair is NOT unique across companies: the same
       // operator may exist under multiple ccodes. When the client sends a
@@ -6377,6 +6390,16 @@ if (path === '/api/sales' && method === 'POST') {
         if (rows.length > 0) {
           console.log(`[AUTH][CCODE] scoped match userid=${userid.trim()} ccode=${deviceCcode.toUpperCase()}`);
         }
+      }
+
+      // Level-8 accounts may authenticate on a device assigned to another
+      // company, but only when the submitted credentials match that account.
+      if (rows.length === 0 && deviceCcode) {
+        const [superadminRows] = await pool.query(
+          'SELECT * FROM Users WHERE TRIM(userid) = ? AND TRIM(password) = ? AND supervisor = 8 LIMIT 1',
+          [userid.trim(), password.trim()]
+        );
+        if (superadminRows.length > 0) rows = superadminRows;
       }
 
       // Legacy / fallback lookup: userid + password only. Used when no
@@ -6440,16 +6463,16 @@ if (path === '/api/sales' && method === 'POST') {
         }
       }
 
-      if (rows.length === 0) {
+      if (rows.length === 0 && !deviceCcode) {
         const [legacy] = await pool.query(
           'SELECT * FROM Users WHERE TRIM(userid) = ? AND TRIM(password) = ?',
           [userid.trim(), password.trim()]
         );
         rows = legacy;
       }
-      
+
       console.log('🔍 Query result:', rows.length > 0 ? 'User found' : 'No match');
-      
+
       if (rows.length === 0) {
         // v2.13.0: Check if login attempt is an Individual Farmer using mcode as userid and ccode as password
         const cleanMcode = String(userid).trim();
@@ -6513,30 +6536,27 @@ if (path === '/api/sales' && method === 'POST') {
           'SELECT userid, LENGTH(password) as pwd_len FROM Users WHERE TRIM(userid) = ?',
           [userid.trim()]
         );
-        
+
         if (userCheck.length > 0) {
           console.log('⚠️ User exists but password mismatch. Password length in DB:', userCheck[0].pwd_len);
         } else {
           console.log('⚠️ User not found in database');
         }
-        
-        return sendJSON(res, { 
-          success: false, 
-          error: 'Invalid credentials' 
+
+        return sendJSON(res, {
+          success: false,
+          error: 'Invalid credentials'
         }, 401);
       }
-      
+
       const user = rows[0];
 
-      // v2.10.97 — STRICT COMPANY ISOLATION (additive, backward compatible).
-      // Still enforced as a defense-in-depth check: if the scoped lookup
-      // returned a matching row this is a no-op; if we fell back to the
-      // legacy lookup and the matched row's ccode does not equal the device's
-      // ccode, we reject (genuine cross-company access attempt).
+      // Regular users remain restricted to their device company. Level-8
+      // accounts may authenticate cross-company after password verification.
       if (device_fingerprint && deviceCcode) {
         const userCcode = (user.ccode || '').toString().trim().toUpperCase();
         const devCcodeU = deviceCcode.toUpperCase();
-        if (userCcode && devCcodeU !== userCcode) {
+        if (userCcode && devCcodeU !== userCcode && toDbInt(user.supervisor) !== 8) {
           console.warn(`[AUTH][CCODE] Mismatch user=${userCcode} device=${devCcodeU}`);
           return sendJSON(res, {
             success: false,
@@ -6559,7 +6579,7 @@ if (path === '/api/sales' && method === 'POST') {
 
 
 
-      
+
       // Helper to convert MySQL bit/tinyint to boolean
       const toBool = (value) => {
         if (value === null || value === undefined) return false;
@@ -6569,7 +6589,7 @@ if (path === '/api/sales' && method === 'POST') {
         if (typeof value === 'string') return value === '1' || value.toLowerCase() === 'true';
         return Boolean(value);
       };
-      
+
       // Helper to parse supervisor mode as integer (0-4)
       const toSupervisorMode = (value) => {
         if (value === null || value === undefined) return 0;
@@ -6578,7 +6598,7 @@ if (path === '/api/sales' && method === 'POST') {
         if (typeof value === 'string') return parseInt(value, 10) || 0;
         return 0;
       };
-      
+
       // Return user data (excluding sensitive password field)
       // supervisor is now a number (0-4) controlling capture mode:
       // 0 = digital capture + print Z
@@ -6599,7 +6619,7 @@ if (path === '/api/sales' && method === 'POST') {
       } catch (e) {}
 
       return sendJSON(res, {
-        success: true, 
+        success: true,
         data: {
           user_id: user.userid,
           username: user.username,
@@ -6617,7 +6637,7 @@ if (path === '/api/sales' && method === 'POST') {
           // v2.12.65: expose company_analysis permission for Z-Report overview control (defaults to true)
           company_analysis: user.company_analysis !== undefined ? toBool(user.company_analysis) : true,
           is_farmer: isFarmer,
-          superadmin_access_token: toSupervisorMode(user.supervisor) === 8 ? generateSuperadminToken(user, device_fingerprint) : null
+          superadmin_access_token: toSupervisorMode(user.supervisor) === 8 ? createSuperadminToken(user, device_fingerprint) : null
         }
       }, 200, origin, req.headers);
     }
