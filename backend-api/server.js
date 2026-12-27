@@ -32,6 +32,24 @@ const ts = () => {
   }
 };
 
+const getNairobiTimestamp = (dateInput = new Date()) => {
+  try {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Nairobi',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+      hour12: false
+    }).formatToParts(d);
+    const p = (type) => parts.find(x => x.type === type).value;
+    return `${p('year')}-${p('month')}-${p('day')} ${p('hour')}:${p('minute')}:${p('second')}`;
+  } catch (e) {
+    const now = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  }
+};
+
 const _log = console.log, _warn = console.warn, _error = console.error;
 console.log = (...a) => _log(ts(), ...a);
 console.warn = (...a) => _warn(ts(), ...a);
@@ -281,6 +299,9 @@ pool.on('enqueue', () => {
   try {
     await pool.query('ALTER TABLE devSettings ADD COLUMN transdate VARCHAR(50) DEFAULT NULL');
   } catch (_) { /* Column transdate already exists */ }
+  try {
+    await pool.query('ALTER TABLE devSettings ADD COLUMN lastLogin VARCHAR(50) DEFAULT NULL');
+  } catch (_) { /* Column lastLogin already exists */ }
 })();
 
 /**
@@ -1588,17 +1609,17 @@ const handleRequest = async (req, res) => {
     // Get active session for a device (based on current time)
     if (path.startsWith('/api/sessions/active/') && method === 'GET') {
       const uniquedevcode = decodeURIComponent(path.split('/')[4]);
-      
+
       // Get device and check authorization (uses 30s in-memory cache)
       const device = await getDeviceByUniqueCode(uniquedevcode);
-      
+
       if (!device || device.authorized !== 1) {
-        return sendJSON(res, { 
-          success: false, 
-          message: 'Device not authorized' 
+        return sendJSON(res, {
+          success: false,
+          message: 'Device not authorized'
         }, 401);
       }
-      
+
       const ccode = device.ccode;
 
       const now = new Date();
@@ -1627,16 +1648,16 @@ const handleRequest = async (req, res) => {
       // Dairy: match the current time against the session window.
       // v2.12.51: Use helper for consistent boundary and midnight wrap handling.
       const session = await findActiveSessionDairy(ccode, currentHour, pool);
-      
+
       if (!session) {
-        return sendJSON(res, { 
-          success: true, 
-          data: null, 
+        return sendJSON(res, {
+          success: true,
+          data: null,
           message: 'No active session at current time',
-          ccode 
+          ccode
         });
       }
-      
+
       return sendJSON(res, { success: true, data: session, ccode });
 
     }
@@ -1644,26 +1665,26 @@ const handleRequest = async (req, res) => {
     // Routes endpoint - Fetch from fm_tanks table
     if (path.startsWith('/api/routes/by-device/') && method === 'GET') {
       const uniquedevcode = decodeURIComponent(path.split('/')[4]);
-      
+
       // Get device and check authorization (uses 30s in-memory cache)
       const device = await getDeviceByUniqueCode(uniquedevcode);
-      
+
       if (!device || device.authorized !== 1) {
-        return sendJSON(res, { 
-          success: false, 
-          message: 'Device not authorized' 
+        return sendJSON(res, {
+          success: false,
+          message: 'Device not authorized'
         }, 401);
       }
-      
+
       const ccode = device.ccode;
-      
+
       // Get routes from fm_tanks for this company, including clientFetch for flow control
       const [rows] = await pool.query(
-        `SELECT tcode, descript, icode, idesc, task1, task2, task3, task4, task5, task6, task7, task8, depart, ccode, mprefix, IFNULL(clientFetch, 1) as clientFetch 
+        `SELECT tcode, descript, icode, idesc, task1, task2, task3, task4, task5, task6, task7, task8, depart, ccode, mprefix, IFNULL(clientFetch, 1) as clientFetch
          FROM fm_tanks WHERE ccode = ? ORDER BY descript`,
         [ccode]
       );
-      
+
       // Map rows to include explicit permission flags based on clientFetch
       // clientFetch = 1: Enable Buy and Sell, Disable Store
       // clientFetch = 2: Enable Store, Disable Buy and Sell
@@ -1675,35 +1696,35 @@ const handleRequest = async (req, res) => {
         allowStore: row.clientFetch === 2,
         allowAI: row.clientFetch === 3
       }));
-      
+
       return sendJSON(res, { success: true, data: routesWithPermissions, ccode });
     }
 
     // Farmers endpoints - Fetch from cm_members table
-    
+
     // NEW: Device-based farmer filtering endpoint
     // Supports: route (exact match for chkroute=1) OR mprefix (prefix match for chkroute=0)
     if (path.startsWith('/api/farmers/by-device/') && method === 'GET') {
       const uniquedevcode = decodeURIComponent(path.split('/')[4]);
       const search = parsedUrl.query.search;
-      
+
       // Get device and check authorization (uses 30s in-memory cache)
       const device = await getDeviceByUniqueCode(uniquedevcode);
-      
+
       if (!device || device.authorized !== 1) {
-        return sendJSON(res, { 
-          success: false, 
-          message: 'Device not authorized' 
+        return sendJSON(res, {
+          success: false,
+          message: 'Device not authorized'
         }, 401);
       }
-      
+
       const ccode = device.ccode;
-      
+
       // Get route filter from query params (chkroute=1: filter by exact route)
       const routeFilter = parsedUrl.query.route;
       // Get mprefix filter from query params (chkroute=0: filter by mprefix from fm_tanks)
       const mprefixFilter = parsedUrl.query.mprefix;
-      
+
       // Get farmers for this company, optionally filtered by route or mprefix
       // Include multOpt to enable client-side duplicate session enforcement
       // Include currqty for controlling monthly cumulative display on receipts (1 = show, 0 = hide)
@@ -1711,7 +1732,7 @@ const handleRequest = async (req, res) => {
       // Include status (1 = active, 0 = inactive)
       let query = 'SELECT mcode as farmer_id, descript as name, route, ccode, gender, IFNULL(multOpt, 1) as multOpt, IFNULL(currqty, 0) as currqty, IFNULL(crbal, \'\') as crbal, IFNULL(status, 1) as status FROM cm_members WHERE ccode = ?';
       let params = [ccode];
-      
+
       // Filter by exact route if specified (chkroute=1)
       if (routeFilter) {
         query += ' AND route = ?';
@@ -1722,17 +1743,17 @@ const handleRequest = async (req, res) => {
         query += ' AND mcode LIKE ?';
         params.push(`${mprefixFilter}%`);
       }
-      
+
       if (search) {
         query += ' AND (mcode LIKE ? OR descript LIKE ?)';
         params.push(`%${search}%`, `%${search}%`);
       }
-      
+
       query += ' ORDER BY descript';
       const [rows] = await pool.query(query, params);
       return sendJSON(res, { success: true, data: rows, ccode }, 200, origin, req.headers);
     }
-    
+
     // Original farmers endpoint (kept for backward compatibility)
     if (path === '/api/farmers' && method === 'GET') {
       const search = parsedUrl.query.search;
@@ -1753,7 +1774,7 @@ const handleRequest = async (req, res) => {
       if (rows.length === 0) return sendJSON(res, { success: false, error: 'Farmer not found' }, 404);
       return sendJSON(res, { success: true, data: rows[0] });
     }
-    
+
     // Fetch cm_credits lookup table for credit code descriptions (with ccode scoping, self-healing, and D004 defaults)
     if (path === '/api/credits' && method === 'GET') {
       const uniquedevcode = parsedUrl.query.uniquedevcode || parsedUrl.query.device_fingerprint || req.headers['x-device-fingerprint'];
@@ -1856,7 +1877,7 @@ const handleRequest = async (req, res) => {
     // Milk collection endpoints - now using transactions table
     if (path === '/api/milk-collection' && method === 'GET') {
       const { farmer_id, session, date_from, date_to, uniquedevcode } = parsedUrl.query;
-      
+
       // CRITICAL: When querying for accumulation, ccode MUST be enforced
       // Get device's ccode if uniquedevcode provided
       let ccode = null;
@@ -1869,7 +1890,7 @@ const handleRequest = async (req, res) => {
           ccode = deviceRows[0].ccode;
         }
       }
-      
+
       // Build query with STRICT ccode filtering
       // Transtype = 1 is used for all produce purchases (milk/coffee collections)
       let query = `
@@ -1880,7 +1901,7 @@ const handleRequest = async (req, res) => {
         WHERE t.Transtype = 1
       `;
       let params = [];
-      
+
       // When checking for accumulation (farmer_id + session + date range provided),
       // ccode filter is REQUIRED to prevent cross-ccode accumulation
       if (farmer_id && session && date_from && date_to) {
@@ -1899,10 +1920,10 @@ const handleRequest = async (req, res) => {
         if (date_from) { query += ' AND t.transdate >= ?'; params.push(date_from); }
         if (date_to) { query += ' AND t.transdate <= ?'; params.push(date_to); }
       }
-      
+
       query += ' ORDER BY t.transdate DESC';
       const [rows] = await pool.query(query, params);
-      
+
       // Map transactions fields back to expected format
       // DB columns → Frontend fields
       const mappedRows = rows.map(row => ({
@@ -1919,7 +1940,7 @@ const handleRequest = async (req, res) => {
         product_code: row.icode,           // DB: icode
         entry_type: row.entry_type         // DB: entry_type
       }));
-      
+
       return sendJSON(res, { success: true, data: mappedRows });
     }
 
@@ -1959,14 +1980,14 @@ const handleRequest = async (req, res) => {
     if (path === '/api/milk-collection/next-reference' && method === 'POST') {
       const body = await parseBody(req);
       const deviceserial = body.device_fingerprint;
-      
+
       if (!deviceserial) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'device_fingerprint is required' 
+        return sendJSON(res, {
+          success: false,
+          error: 'device_fingerprint is required'
         }, 400);
       }
-      
+
       // v2.12.18: use withTx for safe transaction management
       return withTx(async (connection) => {
         // Get devcode from devSettings for reference generation
@@ -2047,14 +2068,14 @@ const handleRequest = async (req, res) => {
       const body = await parseBody(req);
       const deviceserial = body.device_fingerprint;
       const batchSize = body.batch_size || 100;
-      
+
       if (!deviceserial) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'device_fingerprint is required' 
+        return sendJSON(res, {
+          success: false,
+          error: 'device_fingerprint is required'
         }, 400);
       }
-      
+
       // v2.12.18: use withTx for safe transaction management
       return withTx(async (connection) => {
         // Get devcode from devSettings
@@ -2062,21 +2083,21 @@ const handleRequest = async (req, res) => {
           'SELECT ccode, devcode, trnid FROM devSettings WHERE uniquedevcode = ?',
           [deviceserial]
         );
-        
+
         if (deviceRows.length === 0) {
           return sendJSON(res, {
-            success: false, 
-            error: 'Device not found' 
+            success: false,
+            error: 'Device not found'
           }, 404);
         }
-        
+
         const ccode = deviceRows[0].ccode;
         const devcode = deviceRows[0].devcode;
-        
+
         if (!devcode) {
           return sendJSON(res, {
-            success: false, 
-            error: 'Device has no assigned devcode' 
+            success: false,
+            error: 'Device has no assigned devcode'
           }, 400);
         }
 
@@ -2095,15 +2116,15 @@ const handleRequest = async (req, res) => {
             error: 'Invalid or missing transaction type code. Must be 1 (Milk), 2 (Sell), 5 (Store), or 6 (AI).'
           }, 400);
         }
-        
+
         // CRITICAL: Get the highest transaction number with row lock using numeric tail sort
         const [lastTransRows] = await connection.query(
           'SELECT transrefno FROM transactions WHERE transrefno LIKE ? ORDER BY CAST(RIGHT(transrefno, 8) AS UNSIGNED) DESC LIMIT 1 FOR UPDATE',
           [`${devcode}%`]
         );
-        
+
         let startNumber = 1;
-        
+
         if (lastTransRows.length > 0) {
           const lastRef = lastTransRows[0].transrefno;
           // Extract trnid using last 8 digits
@@ -2112,12 +2133,12 @@ const handleRequest = async (req, res) => {
             startNumber = lastNumber + 1;
           }
         }
-        
+
         const endNumber = startNumber + batchSize;
-        
+
         // DUPLICATE PREVENTION: Insert a 13-character placeholder record at the end of the batch
         const placeholderRefNo = `${devcode}${clientFetch}${String(endNumber - 1).padStart(8, '0')}`;
-        
+
         await connection.query(
           `INSERT INTO transactions (
             transrefno, memberno, icode, weight, sprice, amount,
@@ -2140,7 +2161,7 @@ const handleRequest = async (req, res) => {
             'reservation'
           ]
         );
-        
+
         // Update trnid in devSettings to end of batch
         await connection.query(
           'UPDATE devSettings SET trnid = ? WHERE uniquedevcode = ?',
@@ -2148,20 +2169,20 @@ const handleRequest = async (req, res) => {
         );
 
         console.log(`✅ Reserved batch [${startNumber} to ${endNumber - 1}] - Placeholder: ${placeholderRefNo}`);
-        
-        return sendJSON(res, { 
-          success: true, 
-          data: { 
+
+        return sendJSON(res, {
+          success: true,
+          data: {
             start: startNumber,
             end: endNumber
-          } 
+          }
         });
       });
     }
 
     if (path === '/api/milk-collection' && method === 'POST') {
       const body = await parseBody(req);
-    
+
       // v2.12.18: wrap in withConn to reduce connection churn
       return withConn(async (conn) => {
         // Use provided transrefno from frontend (initial attempt)
@@ -2205,7 +2226,7 @@ const handleRequest = async (req, res) => {
           'SELECT ccode, authorized, milkid FROM devSettings WHERE uniquedevcode = ?',
           [deviceserial]
         );
-        
+
         if (deviceRows.length === 0 || !deviceRows[0].authorized) {
           console.log('❌ Device not authorized:', deviceserial);
           return sendJSON(res, {
@@ -2246,8 +2267,8 @@ const handleRequest = async (req, res) => {
 
         const entryType = (body.entry_type || 'manual').toLowerCase();
 
-        // Exception: Supervisor level 7 in Dairy orgs (orgtype=D) can use manual entry even if AutoW=1
-        const isSupervisorException = (psettings.orgtype || 'D').toString().toUpperCase() === 'D' && userSupervisor === 7;
+        // Exception: Supervisor level 7 or 8 can use manual entry even if AutoW=1 in all org types
+        const isSupervisorException = (userSupervisor === 7 || userSupervisor === 8);
 
         if (psettings.AutoW === 1 && entryType === 'manual' && !isSupervisorException) {
           console.log('❌ AutoW enforcement: Manual entry rejected for company', ccode, 'user', userId, 'supervisor_level', userSupervisor);
@@ -3439,7 +3460,7 @@ if (path === '/api/sales' && method === 'POST') {
         } else if (rawTt === 5 || rawTt === 2 || String(body.recordType || '').toLowerCase().includes('store')) {
           transtype = 5;
         }
-        
+
         // Get current date and time
         const now = new Date();
         const pad2 = (n) => String(n).padStart(2, '0');
@@ -3463,10 +3484,10 @@ if (path === '/api/sales' && method === 'POST') {
           } catch (e) {}
         }
         const timestamp = Math.floor(refDate.getTime() / 1000); // Unix timestamp
-        
+
         // Calculate amount (quantity * price)
         const amount = (body.quantity || 0) * (body.price || 0);
-        
+
         // Get device's ccode from devSettings using device_fingerprint
         let ccode = '';
         let authorized = false;
@@ -3480,12 +3501,12 @@ if (path === '/api/sales' && method === 'POST') {
             authorized = deviceRows[0].authorized === 1;
           }
         }
-        
+
         // Check device authorization
         if (!authorized) {
           return sendJSON(res, {
-            success: false, 
-            error: 'Device not authorized' 
+            success: false,
+            error: 'Device not authorized'
           }, 403);
         }
 
@@ -3499,24 +3520,24 @@ if (path === '/api/sales' && method === 'POST') {
             error: 'Authorization error. This device is bound to another user.'
           }, 403);
         }
-        
+
         // ENFORCE clientFetch based on transtype
         const requiredClientFetch = (transtype === 6) ? 3 : 2;
         const [allowedRoutes] = await conn.query(
           'SELECT tcode FROM fm_tanks WHERE ccode = ? AND IFNULL(clientFetch, 1) = ? LIMIT 1',
           [ccode, requiredClientFetch]
         );
-        
+
         if (allowedRoutes.length === 0) {
           const serviceName = transtype === 6 ? 'AI Services' : 'Store';
           console.log(`❌ clientFetch enforcement: ${serviceName} disabled for company ${ccode}`);
-          return sendJSON(res, { 
-            success: false, 
+          return sendJSON(res, {
+            success: false,
             error: transtype === 6 ? 'AI_DISABLED' : 'STORE_DISABLED',
             message: `${serviceName} operations are not enabled for this company.`
           }, 403);
         }
-        
+
         // Use fm_tanks.tcode for route — prefer frontend-selected route_tcode if valid
         let storeRoute = '';
         if (body.route_tcode) {
@@ -3546,13 +3567,13 @@ if (path === '/api/sales' && method === 'POST') {
             message: 'Sale already exists, treated as synced'
           }, 200);
         }
-        
+
         console.log(`🟢 BACKEND: Creating ${transtype === 6 ? 'AI' : 'Store'} transaction`);
 
         // Photo upload logic ...
         let photoFilename = null;
         let photoDirectory = null;
-        
+
         if (body.photo && typeof body.photo === 'string' && body.photo.startsWith('data:image/')) {
           try {
             const fs = require('fs');
@@ -3576,7 +3597,7 @@ if (path === '/api/sales' && method === 'POST') {
             console.error('❌ Photo upload error:', photoError);
           }
         }
-        
+
         const seasonCAN = body.season || '';
 
         let salesOrgtype = 'D';
@@ -3754,7 +3775,7 @@ if (path === '/api/sales' && method === 'POST') {
           }
           throw salesErr;
         }
-        
+
         await conn.query(
           'UPDATE fm_items SET stockbal = stockbal - ? WHERE icode = ?',
           [body.quantity, body.item_code]
@@ -3767,7 +3788,7 @@ if (path === '/api/sales' && method === 'POST') {
             const counterField = transtype === 6 ? 'aiid' : 'storeid';
             if (!isNaN(insertedTrnId)) {
               await conn.query(
-                `UPDATE devSettings SET 
+                `UPDATE devSettings SET
                   trnid = GREATEST(IFNULL(trnid, 0), ?),
                   ${counterField} = GREATEST(IFNULL(${counterField}, 0), ?)
                  WHERE uniquedevcode = ?`,
@@ -3776,9 +3797,9 @@ if (path === '/api/sales' && method === 'POST') {
             }
           } catch (counterErr) {}
         }
-        
-        return sendJSON(res, { 
-          success: true, 
+
+        return sendJSON(res, {
+          success: true,
           accepted: true,
           duplicate: false,
           message: 'Sale recorded',
@@ -3799,7 +3820,7 @@ if (path === '/api/sales' && method === 'POST') {
         if (!body.items || !Array.isArray(body.items) || body.items.length === 0) {
           return sendJSON(res, { success: false, error: 'No items provided' }, 400);
         }
-        
+
         const uploadrefno = body.uploadrefno || '';
 
         const rawBatchTotal = body.upload_batch_total || body.uploadBatchTotal;
@@ -3817,7 +3838,7 @@ if (path === '/api/sales' && method === 'POST') {
         } else if (rawTt === 5 || rawTt === 2 || String(body.recordType || '').toLowerCase().includes('store')) {
           transtype = 5;
         }
-        
+
         const now = new Date();
         const pad2 = (n) => String(n).padStart(2, '0');
         const defaultTransdate = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
@@ -3840,7 +3861,7 @@ if (path === '/api/sales' && method === 'POST') {
           } catch (e) {}
         }
         const timestamp = Math.floor(refDate.getTime() / 1000);
-        
+
         let ccode = '';
         let authorized = false;
         if (body.device_fingerprint) {
@@ -3853,7 +3874,7 @@ if (path === '/api/sales' && method === 'POST') {
             authorized = deviceRows[0].authorized === 1;
           }
         }
-        
+
         if (!authorized) {
           return sendJSON(res, { success: false, error: 'Device not authorized' }, 403);
         }
@@ -3867,22 +3888,22 @@ if (path === '/api/sales' && method === 'POST') {
             error: 'Authorization error. This device is bound to another user.'
           }, 403);
         }
-        
+
         const requiredClientFetch = (transtype === 6) ? 3 : 2;
         const [allowedRoutes] = await conn.query(
           'SELECT tcode FROM fm_tanks WHERE ccode = ? AND IFNULL(clientFetch, 1) = ? LIMIT 1',
           [ccode, requiredClientFetch]
         );
-        
+
         if (allowedRoutes.length === 0) {
           const serviceName = transtype === 6 ? 'AI Services' : 'Store';
           return sendJSON(res, {
-            success: false, 
+            success: false,
             error: transtype === 6 ? 'AI_DISABLED' : 'STORE_DISABLED',
-            message: `${serviceName} operations are not enabled for this company.` 
+            message: `${serviceName} operations are not enabled for this company.`
           }, 403);
         }
-        
+
         let storeRoute = '';
         if (body.route_tcode) {
           const [matchedRoute] = await conn.query(
@@ -3896,7 +3917,7 @@ if (path === '/api/sales' && method === 'POST') {
         if (!storeRoute) {
           storeRoute = (allowedRoutes[0].tcode || '').toString().trim() || (body.route || '');
         }
-        
+
         let photoFilename = null;
         let photoDirectory = null;
         if (body.photo && typeof body.photo === 'string' && body.photo.startsWith('data:image/')) {
@@ -4042,9 +4063,9 @@ if (path === '/api/sales' && method === 'POST') {
           }
           try {
             await conn.query(
-              `INSERT INTO transactions 
+              `INSERT INTO transactions
                 (transrefno, Uploadrefno, UploadBatchTotal, userId, clerk, deviceserial, memberno, route, c_route, weight, session,
-                 transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice, 
+                 transdate, transtime, Transtype, processed, uploaded, ccode, ivat, iprice,
                  amount, icode, CAN, time, capType, milk_session_id, photo_filename, photo_directory,
                  cowname, cowbreed, noofcalfs, bullcode, bullname, nextheat, Synced)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TIMESTAMPADD(HOUR, 3, UTC_TIMESTAMP()))`,
@@ -4113,7 +4134,7 @@ if (path === '/api/sales' && method === 'POST') {
             const counterField = transtype === 6 ? 'aiid' : 'storeid';
             if (!isNaN(maxTrnId)) {
               await conn.query(
-                `UPDATE devSettings SET 
+                `UPDATE devSettings SET
                   trnid = GREATEST(IFNULL(trnid, 0), ?),
                   ${counterField} = GREATEST(IFNULL(${counterField}, 0), ?)
                  WHERE uniquedevcode = ?`,
@@ -4126,9 +4147,9 @@ if (path === '/api/sales' && method === 'POST') {
         const insertedCount = insertedRefs.length;
         const duplicateCount = duplicateRefs.length;
         const allWereDuplicates = insertedCount === 0 && duplicateCount > 0;
-        
-        return sendJSON(res, { 
-          success: true, 
+
+        return sendJSON(res, {
+          success: true,
           accepted: true,
           duplicate: allWereDuplicates,
           message: allWereDuplicates ? 'Batch already synced' : `Batch sale recorded: ${insertedCount} inserted`,
@@ -4148,82 +4169,82 @@ if (path === '/api/sales' && method === 'POST') {
     // This endpoint is called asynchronously and doesn't block the transaction
     if (path === '/api/photos/upload' && method === 'POST') {
       const body = await parseBody(req);
-      
+
       if (!body.uploadrefno || !body.photo) {
-        return sendJSON(res, { 
-          success: false, 
-          error: 'uploadrefno and photo are required' 
+        return sendJSON(res, {
+          success: false,
+          error: 'uploadrefno and photo are required'
         }, 400);
       }
-      
+
       try {
         const fs = require('fs');
         const pathModule = require('path');
-        
+
         // Extract base64 data from data URL
         const matches = body.photo.match(/^data:image\/(\w+);base64,(.+)$/);
         if (!matches) {
-          return sendJSON(res, { 
-            success: false, 
-            error: 'Invalid photo format' 
+          return sendJSON(res, {
+            success: false,
+            error: 'Invalid photo format'
           }, 400);
         }
-        
+
         const ext = matches[1] === 'jpeg' ? 'jpg' : matches[1];
         const base64Data = matches[2];
         const buffer = Buffer.from(base64Data, 'base64');
-        
+
         // Create directory structure: uploads/store-photos/YYYY/MM
         const now = new Date();
         const uploadsDir = pathModule.join(__dirname, 'uploads', 'store-photos');
         const yearDir = String(now.getFullYear());
         const monthDir = String(now.getMonth() + 1).padStart(2, '0');
         const fullDir = pathModule.join(uploadsDir, yearDir, monthDir);
-        
+
         // Create directories if they don't exist
         if (!fs.existsSync(fullDir)) {
           fs.mkdirSync(fullDir, { recursive: true });
         }
-        
+
         // Generate filename using uploadrefno
         const timestamp = Math.floor(now.getTime() / 1000);
         const photoFilename = `${body.uploadrefno}_${timestamp}.${ext}`;
         const photoDirectory = `uploads/store-photos/${yearDir}/${monthDir}`;
-        
+
         // Write file
         const filePath = pathModule.join(fullDir, photoFilename);
         fs.writeFileSync(filePath, buffer);
-        
+
         console.log(`📷 Background photo saved: ${photoDirectory}/${photoFilename}`);
-        
+
         // Update ALL transaction records with this uploadrefno to include photo path
         await pool.query(
-          `UPDATE transactions 
-           SET photo_filename = ?, photo_directory = ? 
+          `UPDATE transactions
+           SET photo_filename = ?, photo_directory = ?
            WHERE Uploadrefno = ? AND (photo_filename IS NULL OR photo_filename = '')`,
           [photoFilename, photoDirectory, body.uploadrefno]
         );
-        
-        return sendJSON(res, { 
-          success: true, 
+
+        return sendJSON(res, {
+          success: true,
           message: 'Photo uploaded',
           photo_filename: photoFilename,
           photo_directory: photoDirectory,
           photo_path: `${photoDirectory}/${photoFilename}`
         }, 201);
-        
+
       } catch (error) {
         console.error('❌ Background photo upload error:', error);
-        return sendJSON(res, { 
-          success: false, 
-          error: 'Failed to save photo' 
+        return sendJSON(res, {
+          success: false,
+          error: 'Failed to save photo'
         }, 500);
       }
     }
 
     if (path === '/api/sales' && method === 'GET') {
       const { farmer_id, date_from, date_to, uniquedevcode, transtype } = parsedUrl.query;
-      
+
       // Get device's ccode if uniquedevcode provided
       let ccode = null;
       if (uniquedevcode) {
@@ -4235,11 +4256,11 @@ if (path === '/api/sales' && method === 'POST') {
           ccode = deviceRows[0].ccode;
         }
       }
-      
+
       // Support filtering by transtype: 2 = Store, 3 = AI, 5 = Store, 6 = AI, or all
       let query = 'SELECT * FROM transactions WHERE Transtype IN (2, 3, 5, 6)';
       let params = [];
-      
+
       if (transtype === '2') {
         query = 'SELECT * FROM transactions WHERE Transtype = 2';
       } else if (transtype === '3' || transtype === '6') {
@@ -4247,14 +4268,14 @@ if (path === '/api/sales' && method === 'POST') {
       } else if (transtype === '5') {
         query = 'SELECT * FROM transactions WHERE Transtype = 5';
       }
-      
+
       if (ccode !== null) { query += ' AND ccode = ?'; params.push(ccode); }
       if (farmer_id) { query += ' AND memberno = ?'; params.push(farmer_id); }
       if (date_from) { query += ' AND transdate >= ?'; params.push(date_from); }
       if (date_to) { query += ' AND transdate <= ?'; params.push(date_to); }
       query += ' ORDER BY transdate DESC, transtime DESC';
       const [rows] = await pool.query(query, params);
-      
+
       // Map transactions fields back to frontend expected format
       // Including AI-specific fields (cowname, cowbreed, noofcalfs, aibreed)
       const mappedRows = rows.map(row => ({
@@ -4279,7 +4300,7 @@ if (path === '/api/sales' && method === 'POST') {
         photo_filename: row.photo_filename,
         photo_directory: row.photo_directory
       }));
-      
+
       return sendJSON(res, { success: true, data: mappedRows });
     }
 
@@ -4603,23 +4624,23 @@ if (path === '/api/sales' && method === 'POST') {
     // Devices endpoints
     if (path.startsWith('/api/devices/fingerprint/') && method === 'GET') {
       const fingerprint = decodeURIComponent(path.split('/')[4]);
-      
+
       // First check approved_devices for registration data
       const [approvedRows] = await pool.query(
         'SELECT * FROM approved_devices WHERE device_fingerprint = ?',
         [fingerprint]
       );
-      
+
       // Then check devSettings for authorization, company info, and device code
       const [devRows] = await pool.query(
         'SELECT uniquedevcode, ccode, devcode, trnid, milkid, storeid, aiid, authorized FROM devSettings WHERE uniquedevcode = ?',
         [fingerprint]
       );
-      
+
       if (approvedRows.length === 0 && devRows.length === 0) {
         return sendJSON(res, { success: false, error: 'Device not found' }, 404);
       }
-      
+
       const cleanCcode = normalizeCcode(devRows.length > 0 && devRows[0].ccode ? devRows[0].ccode : (approvedRows[0]?.ccode || null));
       const cleanDevcode = (devRows.length > 0 && devRows[0].devcode && devRows[0].devcode !== '000') ? devRows[0].devcode : null;
 
@@ -4634,7 +4655,7 @@ if (path === '/api/sales' && method === 'POST') {
         storeid: devRows.length > 0 ? (devRows[0].storeid || 0) : 0,
         aiid: devRows.length > 0 ? (devRows[0].aiid || 0) : 0
       };
-      
+
       // Get company name and ALL settings from psettings if ccode exists
       let companyName = null;
       let cumulativeFrequencyStatus = 0;
@@ -4653,11 +4674,11 @@ if (path === '/api/sales' && method === 'POST') {
         sackEdit: 0,
         payments_active: 0
       };
-      
+
       if (deviceData.ccode) {
         const [companyRows] = await pool.query(
-          `SELECT 
-            cname, 
+          `SELECT
+            cname,
             caddress,
             tel,
             email,
@@ -4681,7 +4702,7 @@ if (path === '/api/sales' && method === 'POST') {
             IFNULL(capture_photo, 1) as capture_photo
           FROM psettings WHERE cno = ?`,
           [deviceData.ccode]);
-        
+
         if (companyRows.length > 0) {
           companyName = companyRows[0].cname;
           cumulativeFrequencyStatus = companyRows[0].cumulative_frequency_status || 0;
@@ -4718,12 +4739,12 @@ if (path === '/api/sales' && method === 'POST') {
           };
         }
       }
-      
+
       // Always include company_name and ALL settings in response
       deviceData.company_name = companyName;
       deviceData.cumulative_frequency_status = cumulativeFrequencyStatus;
       deviceData.app_settings = appSettings;
-      
+
       // Get last used trnid for this devcode for counter sync.
       // CRITICAL FIX (v2.10.70): Always cross-check devSettings.trnid against the
       // actual MAX(transrefno) tail in transactions. devSettings.trnid can become
@@ -4736,8 +4757,8 @@ if (path === '/api/sales' && method === 'POST') {
       if (deviceData.devcode) {
         try {
           const [lastRefRows] = await pool.query(
-            `SELECT transrefno FROM transactions 
-             WHERE transrefno LIKE ? 
+            `SELECT transrefno FROM transactions
+             WHERE transrefno LIKE ?
              ORDER BY CAST(RIGHT(transrefno, 8) AS UNSIGNED) DESC LIMIT 1`,
             [`${deviceData.devcode}%`]
           );
@@ -4765,7 +4786,7 @@ if (path === '/api/sales' && method === 'POST') {
         }
       }
       deviceData.trnid = lastTrnId;
-      
+
       return sendJSON(res, { success: true, data: deviceData }, 200, origin, req.headers);
     }
 
@@ -4987,6 +5008,7 @@ if (path === '/api/sales' && method === 'POST') {
           d.userId AS userid,
           DATE_FORMAT(d.lastSynced, '%Y-%m-%d %H:%i:%s') AS lastSynced,
           DATE_FORMAT(d.lastUpdate, '%Y-%m-%d %H:%i:%s') AS lastUpdate,
+          DATE_FORMAT(d.lastLogin, '%Y-%m-%d %H:%i:%s') AS lastLogin,
           DATE_FORMAT(d.transdate, '%Y-%m-%d') AS transdate,
           d.appVersion
         FROM psettings p
@@ -5028,6 +5050,7 @@ if (path === '/api/sales' && method === 'POST') {
           userid: row.userid || '',
           lastSynced: (row.lastSynced && !String(row.lastSynced).startsWith('0000')) ? row.lastSynced : null,
           lastUpdate: (row.lastUpdate && !String(row.lastUpdate).startsWith('0000')) ? row.lastUpdate : null,
+          lastLogin: (row.lastLogin && !String(row.lastLogin).startsWith('0000')) ? row.lastLogin : null,
           transdate: (row.transdate && !String(row.transdate).startsWith('0000')) ? row.transdate : null,
           appVersion: row.appVersion || null
         });
@@ -5113,15 +5136,15 @@ if (path === '/api/sales' && method === 'POST') {
         // Device exists - update last_sync and return
         try {
           await pool.query(
-            'UPDATE approved_devices SET last_sync = NOW(), updated_at = NOW() WHERE device_fingerprint = ?',
-            [body.device_fingerprint]
+            'UPDATE approved_devices SET last_sync = ?, updated_at = ? WHERE device_fingerprint = ?',
+            [getNairobiTimestamp(), getNairobiTimestamp(), body.device_fingerprint]
           );
         } catch (e) {
           // Backward compatibility: some databases may not have updated_at
           if (e && e.code === 'ER_BAD_FIELD_ERROR') {
             await pool.query(
-              'UPDATE approved_devices SET last_sync = NOW() WHERE device_fingerprint = ?',
-              [body.device_fingerprint]
+              'UPDATE approved_devices SET last_sync = ? WHERE device_fingerprint = ?',
+              [getNairobiTimestamp(), body.device_fingerprint]
             );
           } else {
             throw e;
@@ -5300,8 +5323,8 @@ if (path === '/api/sales' && method === 'POST') {
     if (path.startsWith('/api/devices/') && method === 'PUT') {
       const deviceId = path.split('/')[3];
       const body = await parseBody(req);
-      const updates = ['last_sync = NOW()', 'updated_at = NOW()'];
-      const values = [];
+      const updates = ['last_sync = ?', 'updated_at = ?'];
+      const values = [getNairobiTimestamp(), getNairobiTimestamp()];
       // ONLY allow updating user_id and device_info - NEVER approved status
       if (body.user_id) { updates.push('user_id = ?'); values.push(body.user_id); }
       if (body.device_info) { updates.push('device_info = ?'); values.push(body.device_info); }
@@ -5331,33 +5354,22 @@ if (path === '/api/sales' && method === 'POST') {
       const rawTransDate = body.transdate || body.trans_date || body.collection_date;
       const validTransDate = rawTransDate ? String(rawTransDate).split('T')[0] : null;
 
-      const getNairobiTimestamp = () => {
-        try {
-          const parts = new Intl.DateTimeFormat('en-GB', {
-            timeZone: 'Africa/Nairobi',
-            year: 'numeric', month: '2-digit', day: '2-digit',
-            hour: '2-digit', minute: '2-digit', second: '2-digit',
-            hour12: false
-          }).formatToParts(new Date());
-          const p = (type) => parts.find(x => x.type === type).value;
-          return `${p('year')}-${p('month')}-${p('day')} ${p('hour')}:${p('minute')}:${p('second')}`;
-        } catch (e) {
-          const now = new Date();
-          const pad = (n) => String(n).padStart(2, '0');
-          return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-        }
-      };
-
       const formatDateTimeStr = (input) => {
         if (!input) return null;
         const str = String(input).trim();
+        // If it's an ISO UTC string (contains 'Z' or offset), parse via Date to convert UTC to Nairobi time
+        if (str.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(str)) {
+          const d = new Date(input);
+          if (!isNaN(d.getTime())) {
+            return getNairobiTimestamp(d);
+          }
+        }
         if (str.length >= 19 && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(str)) {
           return str.replace('T', ' ').substring(0, 19);
         }
         const d = new Date(input);
         if (isNaN(d.getTime())) return str;
-        const pad = (n) => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        return getNairobiTimestamp(d);
       };
 
       const rawLastSynced = body.lastSynced || body.last_synced;
@@ -5368,6 +5380,9 @@ if (path === '/api/sales' && method === 'POST') {
 
       const rawLastUpdate = body.lastUpdate || body.last_update;
       let validLastUpdate = rawLastUpdate ? formatDateTimeStr(rawLastUpdate) : null;
+
+      const rawLastLogin = body.lastLogin || body.last_login;
+      const validLastLogin = rawLastLogin ? formatDateTimeStr(rawLastLogin) : null;
 
       try {
         const [existingDev] = await pool.query(
@@ -5404,6 +5419,10 @@ if (path === '/api/sales' && method === 'POST') {
             updates.push('lastUpdate = ?');
             values.push(finalLastUpdate);
           }
+          if (validLastLogin) {
+            updates.push('lastLogin = ?');
+            values.push(validLastLogin);
+          }
 
           if (updates.length > 0) {
             values.push(fingerprint);
@@ -5415,9 +5434,9 @@ if (path === '/api/sales' && method === 'POST') {
           const defaultUpdate = finalLastUpdate || new Date();
           await pool.query(
             `INSERT INTO devSettings
-              (uniquedevcode, device, authorized, status, trnid, milkid, storeid, aiid, ccode, devcode, appVersion, lastSynced, lastUpdate, transdate)
-             VALUES (?, '000', 0, 0, 0, 0, 0, 0, '000', '000', ?, ?, ?, ?)`,
-            [fingerprint, formattedAppVersion || '000', defaultSynced, defaultUpdate, validTransDate]
+              (uniquedevcode, device, authorized, status, trnid, milkid, storeid, aiid, ccode, devcode, appVersion, lastSynced, lastUpdate, lastLogin, transdate)
+             VALUES (?, '000', 0, 0, 0, 0, 0, 0, '000', '000', ?, ?, ?, ?, ?)`,
+            [fingerprint, formattedAppVersion || '000', defaultSynced, defaultUpdate, validLastLogin, validTransDate]
           );
         }
 
@@ -5425,8 +5444,8 @@ if (path === '/api/sales' && method === 'POST') {
         if (validLastSynced) {
           try {
             await pool.query(
-              'UPDATE approved_devices SET last_sync = ?, updated_at = NOW() WHERE device_fingerprint = ?',
-              [validLastSynced, fingerprint]
+              'UPDATE approved_devices SET last_sync = ?, updated_at = ? WHERE device_fingerprint = ?',
+              [validLastSynced, getNairobiTimestamp(), fingerprint]
             );
           } catch (_) {}
         }
@@ -6574,6 +6593,16 @@ if (path === '/api/sales' && method === 'POST') {
           );
         } catch (bindErr) {
           console.warn('[AUTH][BIND] Failed to tie userId to devSettings:', bindErr.message);
+        }
+
+        try {
+          const nairobiLoginTime = getNairobiTimestamp();
+          await pool.query(
+            'UPDATE devSettings SET lastLogin = ? WHERE uniquedevcode = ?',
+            [nairobiLoginTime, String(device_fingerprint).trim()]
+          );
+        } catch (loginTimeErr) {
+          console.warn('[AUTH][LAST_LOGIN] Failed to update lastLogin in devSettings:', loginTimeErr.message);
         }
       }
 

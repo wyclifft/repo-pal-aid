@@ -59,6 +59,14 @@ class OfflineStoragePlugin : Plugin() {
 
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[SAVE] Device code not assigned yet; native save blocked for ref=$referenceNo")
+                    withContext(Dispatchers.Main) {
+                        call.reject("Device code is not assigned; native database access is blocked")
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 
                 // Check for existing record to prevent duplicates
@@ -155,6 +163,17 @@ class OfflineStoragePlugin : Plugin() {
         
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[GET] Device code not assigned yet; returning empty unsynced list")
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("records", "[]")
+                        result.put("count", 0)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val records = if (recordType != null) {
                     db.syncRecordDao().getUnsyncedByType(recordType)
@@ -299,6 +318,16 @@ class OfflineStoragePlugin : Plugin() {
     fun getUnsyncedCount(call: PluginCall) {
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[COUNT] Device code not assigned yet; returning 0")
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("count", 0)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val count = db.syncRecordDao().getUnsyncedCount()
 
@@ -320,6 +349,18 @@ class OfflineStoragePlugin : Plugin() {
     fun getStats(call: PluginCall) {
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[STATS] Device code not assigned yet; returning 0 stats")
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("total", 0)
+                        result.put("synced", 0)
+                        result.put("unsynced", 0)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val dao = db.syncRecordDao()
                 
@@ -350,6 +391,17 @@ class OfflineStoragePlugin : Plugin() {
     fun triggerSync(call: PluginCall) {
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[TRIGGER] Device code not assigned yet; skipping trigger")
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("triggered", false)
+                        result.put("pendingCount", 0)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val unsyncedCount = db.syncRecordDao().getUnsyncedCount()
                 
@@ -376,6 +428,16 @@ class OfflineStoragePlugin : Plugin() {
         val days = call.getInt("days") ?: 60
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("success", true)
+                        result.put("daysPruned", days)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 db.pruneOldTransactions(days)
                 withContext(Dispatchers.Main) {
@@ -416,9 +478,22 @@ class OfflineStoragePlugin : Plugin() {
     @PluginMethod
     fun getDatabaseInfo(call: PluginCall) {
         try {
+            if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                val result = JSObject()
+                result.put("configured", false)
+                result.put("deviceCode", null)
+                result.put("databaseName", null)
+                result.put("encrypted", false)
+                result.put("journalMode", "TRUNCATE")
+                result.put("singleFile", true)
+                call.resolve(result)
+                return
+            }
+
             val devCode = DelicoopDatabase.getDeviceCode(context)
             val dbName = DelicoopDatabase.getDatabaseName(context)
             val result = JSObject()
+            result.put("configured", true)
             result.put("deviceCode", devCode)
             result.put("databaseName", dbName)
             result.put("encrypted", false)
@@ -528,6 +603,17 @@ class OfflineStoragePlugin : Plugin() {
     fun getMembers(call: PluginCall) {
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[MEMBERS] Device code not assigned yet; returning empty list")
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("members", "[]")
+                        result.put("count", 0)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val members = db.cmMemberDao().getAll()
                 val jsonArray = JSONArray()
@@ -569,6 +655,17 @@ class OfflineStoragePlugin : Plugin() {
 
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("success", false)
+                        result.put("count", 0)
+                        result.put("reason", "Device code not assigned yet")
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val itemList = mutableListOf<FmItem>()
 
@@ -612,6 +709,17 @@ class OfflineStoragePlugin : Plugin() {
     fun getItems(call: PluginCall) {
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[ITEMS] Device code not assigned yet; returning empty list")
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("items", "[]")
+                        result.put("count", 0)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val items = db.fmItemDao().getAll()
                 val jsonArray = JSONArray()
@@ -645,6 +753,17 @@ class OfflineStoragePlugin : Plugin() {
     fun getEmTransactions(call: PluginCall) {
         scope.launch {
             try {
+                if (!DelicoopDatabase.hasConfiguredDeviceCode(context)) {
+                    Log.w(TAG, "[EM_TX] Device code not assigned yet; returning empty list")
+                    withContext(Dispatchers.Main) {
+                        val result = JSObject()
+                        result.put("transactions", "[]")
+                        result.put("count", 0)
+                        call.resolve(result)
+                    }
+                    return@launch
+                }
+
                 val db = DelicoopDatabase.getInstance(context)
                 val transactions = db.emTransactionDao().getAll()
                 val jsonArray = JSONArray()

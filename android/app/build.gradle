@@ -2,18 +2,27 @@ apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 apply plugin: 'kotlin-kapt'
 
-// Parse APP_FIX_TAG from src/constants/appVersion.ts so the APK filename
-// reflects the headline fix shipped in this build. Falls back to 'build'
-// if the constant cannot be read, so the build never fails on parsing.
+// Parse version parameters from src/constants/appVersion.ts so android/app/build.gradle
+// and the App Info ALWAYS stay 100% synchronized with the app codebase automatically.
+def appVersionName = "2.12.111"
+def appVersionCode = 262
 def fixTag = 'build'
 try {
     def appVersionTs = file('../../src/constants/appVersion.ts').text
-    def m = (appVersionTs =~ /APP_FIX_TAG\s*=\s*['"]([^'"]+)['"]/)
-    if (m.find()) {
-        fixTag = m.group(1)
+    def verMatch = (appVersionTs =~ /APP_VERSION\s*=\s*['"]([^'"]+)['"]/)
+    if (verMatch.find()) {
+        appVersionName = verMatch.group(1)
+    }
+    def codeMatch = (appVersionTs =~ /APP_VERSION_CODE\s*=\s*(\d+)/)
+    if (codeMatch.find()) {
+        appVersionCode = Integer.parseInt(codeMatch.group(1))
+    }
+    def tagMatch = (appVersionTs =~ /APP_FIX_TAG\s*=\s*['"]([^'"]+)['"]/)
+    if (tagMatch.find()) {
+        fixTag = tagMatch.group(1)
     }
 } catch (Exception e) {
-    logger.warn("Could not parse APP_FIX_TAG from appVersion.ts: ${e.message}")
+    logger.warn("Could not parse app version parameters from appVersion.ts: ${e.message}")
 }
 
 android {
@@ -23,8 +32,8 @@ android {
         applicationId "app.delicoop101"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 263
-        versionName "2.12.112"
+        versionCode appVersionCode
+        versionName appVersionName
 
         multiDexEnabled true
 

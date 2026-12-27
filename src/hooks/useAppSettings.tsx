@@ -643,8 +643,8 @@ export const useAppSettingsStandalone = (): AppSettingsContextType => {
   const weightUnit = 'kg';
   const weightLabel = 'Kgs';
   // CRITICAL: Use strict equality with number 1 for boolean conversion
-  // v2.12.48: supervisor 7 in Dairy orgs can bypass AutoW enforcement
-  const autoWeightOnly = settings.autow === 1 && !(isDairy && currentUser?.supervisor === 7);
+  // Supervisor 7 and 8 can bypass AutoW enforcement in all organizations
+  const autoWeightOnly = settings.autow === 1 && !(currentUser?.supervisor === 7 || currentUser?.supervisor === 8);
   const requireStableReading = settings.stableopt === 1;
   const requireZeroScale = settings.zeroOpt === 1;
   const showCumulative = settings.printcumm === 1 || settings.cumulative_frequency_status === 1;

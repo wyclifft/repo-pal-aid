@@ -15,6 +15,7 @@ import {
 } from '@/services/offlineStorage';
 import { syncSalesFromDB } from '@/utils/salesSyncEngine';
 import { isBuyProduce } from '@/utils/transtypeUtils';
+import { getNairobiTimestampString } from '@/lib/utils';
 
 // Batch processing configuration to prevent overwhelming system during bulk sync
 const SYNC_BATCH_SIZE = 10; // Optimized from 5 to 10 for fast pending transaction upload throughput
@@ -1131,7 +1132,7 @@ export const useDataSync = () => {
 
       if (mountedRef.current) {
         const syncNow = new Date();
-        const syncNowIso = syncNow.toISOString();
+        const syncNowIso = getNairobiTimestampString(syncNow);
         setLastSyncTime(syncNow);
         await updatePendingCount(true);
 
@@ -1140,13 +1141,20 @@ export const useDataSync = () => {
           const { initApkVersionTracking } = await import('@/utils/apkVersionTracker');
           const { appVersion, lastUpdate } = initApkVersionTracking();
           const { devicesApi } = await import('@/services/mysqlApi');
+
+          const pendingLastLogin = localStorage.getItem('pending_last_login');
+          if (pendingLastLogin) {
+            localStorage.removeItem('pending_last_login');
+          }
+
           await devicesApi.updateSyncStatus({
             device_fingerprint: deviceFingerprint,
             appVersion,
             lastSynced: syncNowIso,
-            lastUpdate
+            lastUpdate,
+            lastLogin: pendingLastLogin || undefined
           });
-          console.log(`[SYNC] Updated devSettings sync status: appVersion=${appVersion}, lastSynced=${syncNowIso}, lastUpdate=${lastUpdate}`);
+          console.log(`[SYNC] Updated devSettings sync status: appVersion=${appVersion}, lastSynced=${syncNowIso}, lastUpdate=${lastUpdate}, lastLogin=${pendingLastLogin || 'none'}`);
         } catch (statusErr) {
           console.warn('[SYNC] Failed to update devSettings sync status:', statusErr);
         }

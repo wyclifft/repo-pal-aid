@@ -58,9 +58,12 @@ export const getCaptureMode = (supervisor?: number): {
   allowDigital: boolean;
   allowManual: boolean;
   allowZReport: boolean;
-  isManualOverride: boolean; // v2.12.18: Allows manual entry even if psettings.AutoW=1 (Dairy only)
+  isManualOverride: boolean; // Allows manual entry even if psettings.AutoW=1 in any org
 } => {
   const mode = supervisor ?? 0;
+  if (mode === 7 || mode === 8) {
+    return { allowDigital: true, allowManual: true, allowZReport: true, isManualOverride: true };
+  }
   switch (mode) {
     case 0: // digital capture + print Z
       return { allowDigital: true, allowManual: false, allowZReport: true, isManualOverride: false };

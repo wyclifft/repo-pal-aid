@@ -9,6 +9,7 @@ import { generateDeviceFingerprint, getStoredDeviceId, setStoredDeviceId, getDev
 import { storeDeviceConfig, syncOfflineCounter } from '@/utils/referenceGenerator';
 import { hashPassword, hashesEqual } from '@/utils/passwordHash';
 import { requestBluetoothPermission } from '@/utils/permissionRequests';
+import { getNairobiTimestampString } from '@/lib/utils';
 import loginBg from '@/assets/login-bg.jpg';
 
 interface LoginProps {
@@ -195,6 +196,7 @@ export const Login = memo(({ onLogin }: LoginProps) => {
         // Save approval to localStorage for offline access
         localStorage.setItem('device_approved', 'true');
         localStorage.setItem('device_user_id', user.user_id);
+        localStorage.setItem('pending_last_login', getNairobiTimestampString());
 
         console.log('✅ Offline login success for user:', user.user_id);
         setDeviceStatus('approved');

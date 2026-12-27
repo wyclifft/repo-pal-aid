@@ -607,6 +607,7 @@ export interface SuperadminDevice {
   userid: string;
   lastSynced?: string | null;
   lastUpdate?: string | null;
+  lastLogin?: string | null;
   transdate?: string | null;
   appVersion?: string | null;
 }
@@ -667,6 +668,7 @@ export const devicesApi = {
     appVersion?: string;
     lastSynced?: string;
     lastUpdate?: string;
+    lastLogin?: string;
     updateLastSynced?: boolean;
   }): Promise<ApiResponse<any>> => {
     return apiRequest<any>('/devices/sync-status', {

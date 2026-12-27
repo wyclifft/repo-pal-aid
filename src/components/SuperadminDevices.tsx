@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { ShieldAlert, RefreshCw, Smartphone, Building2, Search, ChevronDown, ChevronUp, CheckCircle2, AlertTriangle, HelpCircle, Sparkles } from 'lucide-react';
+import { ShieldAlert, RefreshCw, Smartphone, Building2, Search, ChevronDown, ChevronUp, CheckCircle2, AlertTriangle, HelpCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -80,9 +80,32 @@ export const SuperadminDevices: React.FC<SuperadminDevicesProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
   const [search, setSearch] = useState('');
   const [expandedDevices, setExpandedDevices] = useState<Record<string, boolean>>({});
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  // Listen to network status changes dynamically
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const fetchDevices = useCallback(async (orgType: 'C' | 'D', isSilent = false) => {
     if (!currentUser?.user_id) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOnline(false);
+      if (!isSilent) setLoading(false);
+      return;
+    }
+
     if (!isSilent) setLoading(true);
     setIsRefreshing(true);
     setAccessDenied(false);
@@ -94,6 +117,7 @@ export const SuperadminDevices: React.FC<SuperadminDevicesProps> = ({
 
       if (resp.success && resp.data) {
         setGroups(resp.data);
+        setIsOnline(true);
       } else {
         if (resp.status === 401 || resp.status === 403 || resp.error?.toLowerCase().includes('access denied')) {
           setAccessDenied(true);
@@ -104,6 +128,9 @@ export const SuperadminDevices: React.FC<SuperadminDevicesProps> = ({
       }
     } catch (err: any) {
       console.error('Superadmin devices fetch error:', err);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setIsOnline(false);
+      }
       if (err?.status === 401 || err?.status === 403) {
         setAccessDenied(true);
       }
@@ -308,18 +335,25 @@ export const SuperadminDevices: React.FC<SuperadminDevicesProps> = ({
             Latest: {systemLatestVersionObj.raw}
           </Badge>
 
-          {/* Highest Device Version in active view */}
+          {/* Highest Device Version in active view (icon removed) */}
           {highestDeviceVersionObj.raw && (
-            <Badge className="bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 border-teal-300 gap-1 px-2.5 py-1 text-xs font-bold shadow-xs">
-              <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+            <Badge className="bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 border-teal-300 px-2.5 py-1 text-xs font-bold shadow-xs">
               Highest: {highestDeviceVersionObj.raw}
             </Badge>
           )}
 
-          <span className="text-[10px] text-muted-foreground/80 flex items-center gap-1 font-mono">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Auto-refresh 15s
-          </span>
+          {/* Dynamic Online / Offline status indicator */}
+          {isOnline ? (
+            <span className="text-[10px] text-muted-foreground/80 flex items-center gap-1 font-mono">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Auto-refresh 15s
+            </span>
+          ) : (
+            <span className="text-[10px] text-red-600 dark:text-red-400 font-medium flex items-center gap-1 font-mono">
+              <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
+              Offline
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-72">
@@ -394,37 +428,42 @@ export const SuperadminDevices: React.FC<SuperadminDevicesProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleExpand(itemKey)}
-                      className="w-full text-left py-3 px-4 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 active:bg-slate-100 dark:active:bg-slate-800 transition-colors"
+                      className="w-full text-left py-3 px-4 flex items-start gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 active:bg-slate-100 dark:active:bg-slate-800 transition-colors"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-8 h-8 rounded-full bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-400 flex items-center justify-center font-mono text-xs font-bold shrink-0 border border-teal-200 dark:border-teal-800">
-                          {dev.devcode ? dev.devcode.substring(0, 4) : 'DEV'}
-                        </div>
-                        <div className="min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-400 flex items-center justify-center font-mono text-xs font-bold shrink-0 border border-teal-200 dark:border-teal-800 mt-0.5">
+                        {dev.devcode ? dev.devcode.substring(0, 4) : 'DEV'}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
                           <div className="font-mono font-bold text-sm text-teal-800 dark:text-teal-300 truncate">
                             {dev.devcode || 'No Dev Code'}
                           </div>
-                          <div className="text-xs text-muted-foreground flex items-center gap-2 truncate">
-                            <span>Prev User: {dev.userid || 'Unbound'}</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {/* Version Color Coded Badge */}
+                            <Badge variant="outline" className={`gap-1 px-2 py-0.5 text-xs border ${versionBadge.badgeClass}`}>
+                              {versionBadge.icon}
+                              <span>{versionBadge.label}</span>
+                            </Badge>
+
+                            <span className="text-[11px] text-teal-600 dark:text-teal-400 font-medium hidden sm:inline">
+                              {isExpanded ? 'Hide' : 'Details'}
+                            </span>
+                            {isExpanded ? (
+                              <ChevronUp className="h-4 w-4 text-muted-foreground" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                            )}
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {/* Version Color Coded Badge */}
-                        <Badge variant="outline" className={`gap-1 px-2 py-0.5 text-xs border ${versionBadge.badgeClass}`}>
-                          {versionBadge.icon}
-                          <span>{versionBadge.label}</span>
-                        </Badge>
-
-                        <span className="text-[11px] text-teal-600 dark:text-teal-400 font-medium hidden sm:inline">
-                          {isExpanded ? 'Hide' : 'Details'}
-                        </span>
-                        {isExpanded ? (
-                          <ChevronUp className="h-4 w-4 text-muted-foreground" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                        )}
+                        <div className="text-xs text-muted-foreground flex items-center gap-3 truncate mt-0.5">
+                          <span>Prev User: {dev.userid || 'Unbound'}</span>
+                          {dev.lastLogin && (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              {formatRawDateTime(dev.lastLogin)}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </button>
 
@@ -485,6 +524,12 @@ export const SuperadminDevices: React.FC<SuperadminDevicesProps> = ({
                             <span className="text-muted-foreground block text-[10px] uppercase tracking-wider font-semibold">Last Updated On</span>
                             <span className="text-slate-700 dark:text-slate-300">
                               {formatRawDateTime(dev.lastUpdate)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground block text-[10px] uppercase tracking-wider font-semibold">Last Login</span>
+                            <span className="text-slate-700 dark:text-slate-300">
+                              {formatRawDateTime(dev.lastLogin)}
                             </span>
                           </div>
                         </div>
